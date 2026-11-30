@@ -29,6 +29,7 @@ module Kitchen
       default_config :ssh_host
       default_config :ssh_port
       default_config :ssh_forward_port
+      default_config :network_mode, "inherit"
       default_config :cpus
       default_config :memory
       default_config :headless, false
@@ -45,6 +46,7 @@ module Kitchen
         validate_sizing
         validate_headless(state)
         validate_disk_size(state, require_attached: false)
+        validate_network_mode(state)
         folder = shared_folder(state)
         forward_port = validate_ssh_forward(state)
         discovery_timeout = ip_discovery_timeout if folder || !(forward_port || config[:ssh_host])
@@ -72,8 +74,11 @@ module Kitchen
           with_start_lock do
             check_forward_port(forward_port) if forward_port && status == "stopped"
             register_shared_folder(uuid, folder) if folder && status == "stopped"
+            verify_host_only_network(uuid) if config[:network_mode] == "host-only"
             utmctl("start", uuid, timeout: 120)
           end
+        elsif config[:network_mode] == "host-only"
+          verify_host_only_network(uuid)
         end
         mount_shared_folder(uuid, folder, discovery_timeout) if folder
         configure_endpoint(state, uuid, forward_port, discovery_timeout)
@@ -89,7 +94,7 @@ module Kitchen
           destroy_vm(state)
         end
         release_box_source(state)
-        %i[utm_uuid utm_name utm_ssh_forward_port utm_headless hostname port].each { |key| state.delete(key) }
+        %i[utm_uuid utm_name utm_ssh_forward_port utm_network_mode utm_headless hostname port].each { |key| state.delete(key) }
         %i[utm_disk_size_mib utm_disk_attachment_started utm_blank_disk_id utm_shared_folder].each { |key| state.delete(key) }
       end
 
@@ -117,6 +122,7 @@ module Kitchen
       def resume(state)
         validate_headless(state)
         validate_disk_size(state)
+        validate_network_mode(state)
         shared_folder(state)
         change_suspend_state(state, "start", from: "paused", to: "started")
       end
@@ -146,6 +152,7 @@ module Kitchen
         validate_sizing
         validate_headless(state)
         validate_disk_size(state)
+        validate_network_mode(state)
         folder = shared_folder(state)
         forward_port = validate_ssh_forward(state)
         discovery_timeout = ip_discovery_timeout if folder || !(forward_port || config[:ssh_host])
@@ -160,6 +167,7 @@ module Kitchen
           check_forward_port(forward_port) if forward_port
           update_vm_sizing(id, cpus: config[:cpus], memory: config[:memory])
           register_shared_folder(id, folder) if folder
+          verify_host_only_network(id) if config[:network_mode] == "host-only"
           utmctl("start", id, timeout: 120)
           id
         end
@@ -170,6 +178,7 @@ module Kitchen
       def reboot(state)
         validate_headless(state)
         validate_disk_size(state)
+        validate_network_mode(state)
         folder = shared_folder(state)
         timeout = Float(config[:reboot_timeout], exception: false)
         unless timeout&.finite? && timeout.positive?
@@ -178,6 +187,7 @@ module Kitchen
 
         uuid, status = require_managed_power_vm(state)
         raise ActionFailed, "UTM VM #{uuid} must be running before reboot" unless status == "started"
+        verify_host_only_network(uuid) if config[:network_mode] == "host-only"
 
         forward_port = validate_ssh_forward(state)
         discover_endpoint = !(forward_port || config[:ssh_host])
@@ -287,6 +297,7 @@ module Kitchen
       def change_suspend_state(state, command, from:, to:)
         with_start_lock do
           uuid, status = require_managed_power_vm(state)
+          verify_host_only_network(uuid) if command == "start" && config[:network_mode] == "host-only"
           return if status == to
 
           unless status == from
@@ -337,6 +348,19 @@ module Kitchen
         end
 
         port
+      end
+
+      def validate_network_mode(state)
+        mode = config[:network_mode]
+        unless %w[inherit host-only].include?(mode)
+          raise ActionFailed, "driver.network_mode must be inherit or host-only"
+        end
+        if mode == "host-only" && config[:ssh_forward_port]
+          raise ActionFailed, "driver.network_mode host-only cannot be combined with driver.ssh_forward_port"
+        end
+        if (state[:utm_name] || state[:utm_uuid]) && mode != state.fetch(:utm_network_mode, "inherit")
+          raise ActionFailed, "Run kitchen destroy before changing driver.network_mode"
+        end
       end
 
       def validate_headless(state)
@@ -434,6 +458,7 @@ module Kitchen
 
         state[:utm_name] = "kitchen-#{SecureRandom.uuid}"
         state[:utm_ssh_forward_port] = forward_port if forward_port
+        state[:utm_network_mode] = config[:network_mode] if config[:network_mode] != "inherit"
         state[:utm_headless] = true if config[:headless]
         state[:utm_disk_size_mib] = config[:disk_size_mib] if config[:disk_size_mib]
         state[:utm_shared_folder] = folder if folder
@@ -463,6 +488,7 @@ module Kitchen
         preparation = UtmBoxPreparation.new(method(:command))
         preparation.with_prepared_bundle(source, name: name, ssh_forward_port: config[:ssh_forward_port],
                                          cpus: config[:cpus], memory: config[:memory], headless: config[:headless],
+                                         network_mode: config[:network_mode],
                                          shared_folder_readonly: folder&.fetch(:readonly)) do |bundle|
           import_vm(bundle)
         end

@@ -15,7 +15,7 @@ module Kitchen
       end
 
       def with_prepared_bundle(source, name:, ssh_forward_port: nil, cpus: nil, memory: nil, headless: false,
-                               shared_folder_readonly: nil)
+                               shared_folder_readonly: nil, network_mode: "inherit")
         unless File.file?(source) && File.extname(source) == ".box"
           raise Kitchen::ActionFailed, "driver.box must resolve to a readable Vagrant .box archive"
         end
@@ -43,7 +43,11 @@ module Kitchen
           xml = @command.call("/usr/bin/plutil", "-convert", "xml1", "-o", "-", plist)
           configuration = REXML::Document.new(xml).elements["plist/dict"]
           prepare_headless(plist, configuration) if headless
-          prepare_network(plist, configuration, ssh_forward_port)
+          if network_mode == "host-only"
+            prepare_host_only_network(plist, configuration)
+          else
+            prepare_network(plist, configuration, ssh_forward_port)
+          end
           prepare_shared_folder(plist, configuration, shared_folder_readonly) unless shared_folder_readonly.nil?
           yield bundle
         end
@@ -87,11 +91,32 @@ module Kitchen
         raise Kitchen::ActionFailed, "UTM bundle Network must be an array" unless adapters.name == "array"
 
         adapters.elements.each_with_index do |_, index|
-          bytes = SecureRandom.random_bytes(6).bytes
-          bytes[0] = (bytes[0] & 0xfc) | 0x02
-          address = bytes.map { |byte| "%02X" % byte }.join(":")
-          @command.call("/usr/bin/plutil", "-replace", "Network.#{index}.MacAddress", "-string", address, plist)
+          @command.call("/usr/bin/plutil", "-replace", "Network.#{index}.MacAddress", "-string", new_mac_address, plist)
         end
+      end
+
+      def prepare_host_only_network(plist, configuration)
+        adapters = plist_value(configuration, "Network")
+        first_adapter = adapters.elements["dict"] if adapters&.name == "array"
+        hardware = plist_value(first_adapter, "Hardware")&.text if first_adapter
+        unless plist_value(configuration, "Backend")&.text == "QEMU" && hardware && !hardware.empty?
+          raise Kitchen::ActionFailed, "driver.network_mode host-only requires a QEMU box with a network adapter"
+        end
+
+        qemu = plist_value(configuration, "QEMU")
+        extra_arguments = plist_value(qemu, "AdditionalArguments") if qemu
+        if extra_arguments && (extra_arguments.name != "array" || extra_arguments.has_elements?)
+          raise Kitchen::ActionFailed, "driver.network_mode host-only requires a box without additional QEMU arguments"
+        end
+
+        adapter = { Mode: "Host", Hardware: hardware, IsolateFromHost: false, MacAddress: new_mac_address, PortForward: [] }
+        @command.call("/usr/bin/plutil", "-replace", "Network", "-json", JSON.generate([adapter]), plist)
+      end
+
+      def new_mac_address
+        bytes = SecureRandom.random_bytes(6).bytes
+        bytes[0] = (bytes[0] & 0xfc) | 0x02
+        bytes.map { |byte| "%02X" % byte }.join(":")
       end
 
       def prepare_shared_folder(plist, configuration, readonly)
