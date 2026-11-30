@@ -84,4 +84,14 @@ class UtmSpec < Minitest::Test
     driver.destroy(@state)
     assert_empty @state
   end
+
+  def test_rejects_invalid_sizing_before_creating_vm
+    [{ cpus: 0 }, { memory: "1536" }].each do |invalid_config|
+      driver = FakeUtm.new(invalid_config)
+      error = assert_raises(Kitchen::ActionFailed) { driver.create(@state) }
+      assert_match(/driver\.#{invalid_config.keys.first} must be a positive integer/, error.message)
+      assert_empty driver.events
+      assert_empty @state
+    end
+  end
 end

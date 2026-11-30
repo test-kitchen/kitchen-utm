@@ -35,6 +35,18 @@ For a retained manifest, set `driver.box_manifest` and replace the local path wi
 
 With a Test Kitchen version that supports live driver status, run `kitchen list --live` to see the UTM state for instances in the current project. The driver queries UTM by the recorded VM UUID, so a renamed VM still appears. An unavailable or invalid UTM inventory reports an unknown status.
 
+### VM sizing
+
+Set `driver.cpus` and `driver.memory` to override the box's CPU count and RAM in MiB. Both settings accept positive integers and can be set per platform or suite. Omitted values retain the box defaults. Destroy and recreate an existing VM to apply new settings.
+
+```yaml
+platforms:
+  - name: almalinux-10
+    driver:
+      cpus: 2
+      memory: 1536
+```
+
 ### SSH over a forwarded port
 
 For a QEMU box with an Emulated VLAN network adapter, set `driver.ssh_forward_port` to forward a local TCP port on `127.0.0.1` to guest port 22. Kitchen uses that endpoint without guest-agent IP discovery. Use a distinct, available port for each concurrently running instance.
