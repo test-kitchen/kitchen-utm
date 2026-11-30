@@ -220,6 +220,28 @@ class UtmSpec < Minitest::Test
     assert_empty @state
   end
 
+  def test_checkpoints_headless_mode_and_requires_recreation_to_change_it
+    driver = FakeUtm.new(headless: true, ssh_host: "127.0.0.1")
+    driver.create(@state)
+
+    assert_equal true, driver.events.first.last[:utm_headless]
+    assert_equal true, @state[:utm_headless]
+    error = assert_raises(Kitchen::ActionFailed) { FakeUtm.new.create(@state) }
+    assert_match(/destroy before changing driver.headless/, error.message)
+    driver.destroy(@state)
+    refute @state.key?(:utm_headless)
+  end
+
+  def test_rejects_changed_headless_mode_before_powering_on_existing_vm
+    driver = FakeUtm.new(headless: true)
+    state = { utm_uuid: "ab2900f1-9f65-4091-83ac-f86601e01773" }
+    %i[create reload resume reboot].each do |action|
+      error = assert_raises(Kitchen::ActionFailed) { driver.public_send(action, state) }
+      assert_match(/destroy before changing driver.headless/, error.message)
+    end
+    assert_empty driver.events
+  end
+
   def test_rejects_invalid_sizing_before_creating_vm
     [{ cpus: 0 }, { memory: "1536" }].each do |invalid_config|
       driver = FakeUtm.new(invalid_config)

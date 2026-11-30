@@ -28,12 +28,14 @@ module Kitchen
       default_config :ssh_forward_port
       default_config :cpus
       default_config :memory
+      default_config :headless, false
       default_config :ip_timeout, 180
       default_config :graceful_halt_timeout, 60
       default_config :reboot_timeout, 180
 
       def create(state)
         validate_sizing
+        validate_headless(state)
         forward_port = validate_ssh_forward(state)
         discovery_timeout = ip_discovery_timeout unless forward_port || config[:ssh_host]
         vm = managed_vm(state)
@@ -71,7 +73,7 @@ module Kitchen
           utmctl("delete", uuid, timeout: 120)
         end
         release_box_source(state)
-        %i[utm_uuid utm_name utm_ssh_forward_port hostname port].each { |key| state.delete(key) }
+        %i[utm_uuid utm_name utm_ssh_forward_port utm_headless hostname port].each { |key| state.delete(key) }
       end
 
       def status(state)
@@ -96,6 +98,7 @@ module Kitchen
       end
 
       def resume(state)
+        validate_headless(state)
         change_suspend_state(state, "start", from: "paused", to: "started")
       end
 
@@ -122,6 +125,7 @@ module Kitchen
 
       def reload(state)
         validate_sizing
+        validate_headless(state)
         forward_port = validate_ssh_forward(state)
         discovery_timeout = ip_discovery_timeout unless forward_port || config[:ssh_host]
         halt(state)
@@ -141,6 +145,7 @@ module Kitchen
       end
 
       def reboot(state)
+        validate_headless(state)
         timeout = Float(config[:reboot_timeout], exception: false)
         unless timeout&.finite? && timeout.positive?
           raise ActionFailed, "driver.reboot_timeout must be a positive, finite number of seconds"
@@ -308,6 +313,16 @@ module Kitchen
         port
       end
 
+      def validate_headless(state)
+        headless = config[:headless]
+        unless headless == true || headless == false
+          raise ActionFailed, "driver.headless must be true or false"
+        end
+        if (state[:utm_name] || state[:utm_uuid]) && headless != state.fetch(:utm_headless, false)
+          raise ActionFailed, "Run kitchen destroy before changing driver.headless"
+        end
+      end
+
       def check_forward_port(port)
         TCPServer.open("127.0.0.1", port) { |_listener| }
       rescue Errno::EADDRINUSE, Errno::EACCES => e
@@ -319,6 +334,7 @@ module Kitchen
 
         state[:utm_name] = "kitchen-#{SecureRandom.uuid}"
         state[:utm_ssh_forward_port] = forward_port if forward_port
+        state[:utm_headless] = true if config[:headless]
         checkpoint(state)
       end
 
@@ -340,7 +356,7 @@ module Kitchen
       def import_box(source, name)
         preparation = UtmBoxPreparation.new(method(:command))
         preparation.with_prepared_bundle(source, name: name, ssh_forward_port: config[:ssh_forward_port],
-                                         cpus: config[:cpus], memory: config[:memory]) do |bundle|
+                                         cpus: config[:cpus], memory: config[:memory], headless: config[:headless]) do |bundle|
           import_vm(bundle)
         end
       end
