@@ -78,6 +78,7 @@ module Kitchen
       end
 
       def resume(state)
+        validate_headless(state)
         change_suspend_state(state, "start", from: "paused", to: "started")
       end
 
@@ -124,6 +125,7 @@ module Kitchen
       end
 
       def reboot(state)
+        validate_headless(state)
         timeout = Float(config[:reboot_timeout], exception: false)
         unless timeout&.finite? && timeout.positive?
           raise ActionFailed, "driver.reboot_timeout must be a positive, finite number of seconds"

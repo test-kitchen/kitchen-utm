@@ -224,6 +224,16 @@ class UtmSpec < Minitest::Test
     refute @state.key?(:utm_headless)
   end
 
+  def test_rejects_changed_headless_mode_before_powering_on_existing_vm
+    driver = FakeUtm.new(headless: true)
+    state = { utm_uuid: "ab2900f1-9f65-4091-83ac-f86601e01773" }
+    %i[create reload resume reboot].each do |action|
+      error = assert_raises(Kitchen::ActionFailed) { driver.public_send(action, state) }
+      assert_match(/destroy before changing driver.headless/, error.message)
+    end
+    assert_empty driver.events
+  end
+
   def test_rejects_invalid_sizing_before_creating_vm
     [{ cpus: 0 }, { memory: "1536" }].each do |invalid_config|
       driver = FakeUtm.new(invalid_config)
