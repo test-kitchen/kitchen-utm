@@ -126,6 +126,57 @@ class UtmSpec < Minitest::Test
     end
   end
 
+  class RebootProbe < FakeUtm
+    attr_reader :guest_commands, :closed_connections, :connection_hosts, :guest_agent_targets
+    attr_accessor :verification_failures, :addresses, :execute_delay, :cleanup_delay, :guest_boot_ids
+
+    def initialize(config)
+      super(config)
+      @guest_commands = []
+      @closed_connections = 0
+      @connection_hosts = []
+      @guest_agent_targets = []
+      @guest_boot_ids = []
+      @verification_failures = 0
+    end
+
+    def instance
+      Struct.new(:transport).new(self)
+    end
+
+    def connection(state)
+      @connection_hosts << state.fetch(:hostname)
+      self
+    end
+
+    def execute(command)
+      @guest_commands << Shellwords.split(command).fetch(2)
+      Kernel.sleep(execute_delay) if execute_delay
+      return if @guest_commands.size == 1 || verification_failures.zero?
+
+      self.verification_failures -= 1
+      raise Kitchen::Transport::TransportFailed, "guest is rebooting"
+    end
+
+    def cleanup!
+      @closed_connections += 1
+      Kernel.sleep(cleanup_delay) if cleanup_delay
+    end
+
+    private
+
+    def command(*arguments, timeout:)
+      @guest_agent_targets << arguments.fetch(3)
+      guest_boot_ids.shift
+    end
+
+    def wait_for_ip(_uuid, _timeout)
+      addresses.shift
+    end
+
+    def sleep(_seconds); end
+  end
+
   def setup
     @driver = FakeUtm.new
     @state = {}
@@ -309,6 +360,75 @@ class UtmSpec < Minitest::Test
     assert_equal "UTM rejected configuration", error.message
     assert_equal ["configuration"], driver.events.map(&:first)
     assert_equal({ utm_uuid: uuid, last_action: "verify" }, state)
+  end
+
+  def test_reboot_uses_a_guest_boot_marker_and_reconnects
+    uuid = "ab2900f1-9f65-4091-83ac-f86601e01773"
+    driver = RebootProbe.new(reboot_timeout: 1, utmctl: "/bin/sh")
+    driver.vms = [[uuid, "started", "original"]]
+    driver.verification_failures = 1
+    driver.addresses = %w[192.0.2.10 192.0.2.10 192.0.2.20]
+    old_boot = "12755e8d-42ae-41d0-83f3-0796169b13d8"
+    new_boot = "cd74765a-b8ab-4cba-a795-89968ff255c0"
+    driver.guest_boot_ids = [old_boot, new_boot, new_boot]
+    state = { utm_uuid: uuid, hostname: "192.0.2.200", last_action: "verify" }
+
+    assert_nil driver.reboot(state)
+    submit, first_check, second_check, cleanup = driver.guest_commands
+    assert_includes submit, "systemctl reboot"
+    assert submit.start_with?("test \"$(cat /proc/sys/kernel/random/boot_id)\" = #{old_boot} || ")
+    marker = submit[%r{/var/tmp/kitchen-utm-reboot-[a-f0-9-]+}]
+    assert_includes first_check, marker
+    assert_includes first_check, 'current_boot=$(cat /proc/sys/kernel/random/boot_id)'
+    assert_includes first_check, 'test "$current_boot" != "$previous_boot"'
+    assert_includes first_check, "test \"$previous_boot\" = #{old_boot}"
+    assert_includes first_check, "test \"$current_boot\" = #{new_boot}"
+    assert_equal first_check, second_check
+    refute_includes first_check, "rm "
+    assert_equal "rm -f -- #{marker}", cleanup
+    assert_equal %w[192.0.2.10 192.0.2.10 192.0.2.20 192.0.2.20], driver.connection_hosts
+    assert_equal({ utm_uuid: uuid, hostname: "192.0.2.20", last_action: "verify" }, state)
+    assert_equal 4, driver.closed_connections
+    assert_equal [uuid, uuid, uuid], driver.guest_agent_targets
+    assert_empty driver.events
+  end
+
+  def test_reboot_refuses_discovery_when_the_guest_agent_does_not_prove_identity
+    uuid = "ab2900f1-9f65-4091-83ac-f86601e01773"
+    driver = RebootProbe.new(reboot_timeout: 1, utmctl: "/bin/sh")
+    driver.vms = [[uuid, "started", "original"]]
+    driver.addresses = ["192.0.2.10"]
+    driver.guest_boot_ids = ["invalid"]
+    state = { utm_uuid: uuid, hostname: "192.0.2.200" }
+
+    error = assert_raises(Kitchen::ActionFailed) { driver.reboot(state) }
+
+    assert_match(/invalid boot ID/, error.message)
+    assert_empty driver.guest_commands
+    assert_equal({ utm_uuid: uuid, hostname: "192.0.2.200" }, state)
+  end
+
+  def test_reboot_does_not_use_ssh_for_a_stopped_vm
+    uuid = "ab2900f1-9f65-4091-83ac-f86601e01773"
+    driver = RebootProbe.new(reboot_timeout: 1)
+    driver.vms = [[uuid, "stopped", "original"]]
+
+    assert_raises(Kitchen::ActionFailed) { driver.reboot(utm_uuid: uuid, hostname: "127.0.0.1") }
+    assert_empty driver.guest_commands
+  end
+
+  def test_reboot_deadline_also_bounds_ssh_cleanup
+    uuid = "ab2900f1-9f65-4091-83ac-f86601e01773"
+    driver = RebootProbe.new(reboot_timeout: 0.1, ssh_host: "127.0.0.1")
+    driver.vms = [[uuid, "started", "original"]]
+    driver.execute_delay = 1
+    driver.cleanup_delay = 1
+    start = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+
+    error = assert_raises(Kitchen::ActionFailed) { driver.reboot(utm_uuid: uuid) }
+    assert_match(/did not confirm a new guest boot/, error.message)
+    assert_equal 1, driver.closed_connections
+    assert_operator Process.clock_gettime(Process::CLOCK_MONOTONIC) - start, :<, 0.75
   end
 
   def test_uses_first_reachable_reported_ipv4_and_transport_port

@@ -75,6 +75,10 @@ The driver exposes `suspend(state)` and `resume(state)` for a Kitchen instance w
 
 `reload(state)` halts the existing VM, applies the configured CPU and memory overrides, restarts the same VM and refreshes its SSH endpoint. Omitted settings retain the stopped VM's current values. A caller persisting Kitchen state should save the updated endpoint after a successful reload.
 
+`reboot(state)` resolves the SSH endpoint for a running systemd Linux guest before requesting reboot, then reconnects and checks for a new boot ID. It requires the SSH account to be able to run `systemd-run` with passwordless sudo. Use `driver.reboot_timeout` to change the 180-second deadline for scheduling the reboot and reconnecting. The caller can persist the refreshed SSH endpoint after success.
+
+Automatic address discovery also requires a working QEMU guest agent. The driver compares the SSH endpoint's boot ID with the boot ID read from the managed UTM VM before submitting the reboot and after reconnecting.
+
 ### Driver snapshot interface
 
 For an existing Kitchen instance, call `instance.driver.save_snapshot(name)`,
