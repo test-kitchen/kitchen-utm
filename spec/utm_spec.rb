@@ -127,14 +127,16 @@ class UtmSpec < Minitest::Test
   end
 
   class RebootProbe < FakeUtm
-    attr_reader :guest_commands, :closed_connections, :connection_hosts
-    attr_accessor :verification_failures, :addresses, :execute_delay, :cleanup_delay
+    attr_reader :guest_commands, :closed_connections, :connection_hosts, :guest_agent_targets
+    attr_accessor :verification_failures, :addresses, :execute_delay, :cleanup_delay, :guest_boot_ids
 
     def initialize(config)
       super(config)
       @guest_commands = []
       @closed_connections = 0
       @connection_hosts = []
+      @guest_agent_targets = []
+      @guest_boot_ids = []
       @verification_failures = 0
     end
 
@@ -162,6 +164,11 @@ class UtmSpec < Minitest::Test
     end
 
     private
+
+    def command(*arguments, timeout:)
+      @guest_agent_targets << arguments.fetch(3)
+      guest_boot_ids.shift
+    end
 
     def wait_for_ip(_uuid, _timeout)
       addresses.shift
@@ -357,26 +364,48 @@ class UtmSpec < Minitest::Test
 
   def test_reboot_uses_a_guest_boot_marker_and_reconnects
     uuid = "ab2900f1-9f65-4091-83ac-f86601e01773"
-    driver = RebootProbe.new(reboot_timeout: 1)
+    driver = RebootProbe.new(reboot_timeout: 1, utmctl: "/bin/sh")
     driver.vms = [[uuid, "started", "original"]]
     driver.verification_failures = 1
     driver.addresses = %w[192.0.2.10 192.0.2.10 192.0.2.20]
+    old_boot = "12755e8d-42ae-41d0-83f3-0796169b13d8"
+    new_boot = "cd74765a-b8ab-4cba-a795-89968ff255c0"
+    driver.guest_boot_ids = [old_boot, new_boot, new_boot]
     state = { utm_uuid: uuid, hostname: "192.0.2.200", last_action: "verify" }
 
     assert_nil driver.reboot(state)
     submit, first_check, second_check, cleanup = driver.guest_commands
     assert_includes submit, "systemctl reboot"
+    assert submit.start_with?("test \"$(cat /proc/sys/kernel/random/boot_id)\" = #{old_boot} || ")
     marker = submit[%r{/var/tmp/kitchen-utm-reboot-[a-f0-9-]+}]
     assert_includes first_check, marker
     assert_includes first_check, 'current_boot=$(cat /proc/sys/kernel/random/boot_id)'
     assert_includes first_check, 'test "$current_boot" != "$previous_boot"'
+    assert_includes first_check, "test \"$previous_boot\" = #{old_boot}"
+    assert_includes first_check, "test \"$current_boot\" = #{new_boot}"
     assert_equal first_check, second_check
     refute_includes first_check, "rm "
     assert_equal "rm -f -- #{marker}", cleanup
     assert_equal %w[192.0.2.10 192.0.2.10 192.0.2.20 192.0.2.20], driver.connection_hosts
     assert_equal({ utm_uuid: uuid, hostname: "192.0.2.20", last_action: "verify" }, state)
     assert_equal 4, driver.closed_connections
+    assert_equal [uuid, uuid, uuid], driver.guest_agent_targets
     assert_empty driver.events
+  end
+
+  def test_reboot_refuses_discovery_when_the_guest_agent_does_not_prove_identity
+    uuid = "ab2900f1-9f65-4091-83ac-f86601e01773"
+    driver = RebootProbe.new(reboot_timeout: 1, utmctl: "/bin/sh")
+    driver.vms = [[uuid, "started", "original"]]
+    driver.addresses = ["192.0.2.10"]
+    driver.guest_boot_ids = ["invalid"]
+    state = { utm_uuid: uuid, hostname: "192.0.2.200" }
+
+    error = assert_raises(Kitchen::ActionFailed) { driver.reboot(state) }
+
+    assert_match(/invalid boot ID/, error.message)
+    assert_empty driver.guest_commands
+    assert_equal({ utm_uuid: uuid, hostname: "192.0.2.200" }, state)
   end
 
   def test_reboot_does_not_use_ssh_for_a_stopped_vm

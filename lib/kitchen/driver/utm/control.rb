@@ -103,6 +103,26 @@ module Kitchen
         raise ActionFailed, "Could not resolve the configured utmctl path: #{e.message}"
       end
 
+      def managed_guest_boot_id(uuid)
+        script = <<~APPLESCRIPT
+          on run argv
+            set vmID to item 1 of argv
+            set appPath to item 2 of argv
+            if appPath is "" then set appPath to POSIX path of (path to application id "com.utmapp.UTM")
+            using terms from application id "com.utmapp.UTM"
+              tell application appPath
+                set bootFile to open file (virtual machine id vmID) at "/proc/sys/kernel/random/boot_id" for reading
+                return read bootFile for length 37 closing true
+              end tell
+            end using terms from
+          end run
+        APPLESCRIPT
+        boot_id = command("/usr/bin/osascript", "-e", script, uuid, utm_app_path, timeout: 5)
+        return boot_id if UUID.match?(boot_id)
+
+        raise ActionFailed, "UTM guest agent returned an invalid boot ID for VM #{uuid}"
+      end
+
       def import_vm(bundle)
         script = <<~APPLESCRIPT
           on run argv
