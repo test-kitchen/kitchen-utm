@@ -65,14 +65,16 @@ module Kitchen
           state[:utm_uuid] = uuid
           checkpoint(state)
         end
-        verify_host_only_network(uuid) if config[:network_mode] == "host-only"
         prepare_blank_disk(state, uuid, status)
         if %w[stopped paused].include?(status)
           with_start_lock do
             check_forward_port(forward_port) if forward_port && status == "stopped"
             register_shared_folder(uuid, folder) if folder && status == "stopped"
+            verify_host_only_network(uuid) if config[:network_mode] == "host-only"
             utmctl("start", uuid, timeout: 120)
           end
+        elsif config[:network_mode] == "host-only"
+          verify_host_only_network(uuid)
         end
         mount_shared_folder(uuid, folder, discovery_timeout) if folder
         configure_endpoint(state, uuid, forward_port, discovery_timeout)
@@ -141,10 +143,10 @@ module Kitchen
           id, status = require_managed_power_vm(state)
           raise ActionFailed, "UTM VM #{id} is #{status}; reload requires a stopped VM" unless status == "stopped"
 
-          verify_host_only_network(id) if config[:network_mode] == "host-only"
           check_forward_port(forward_port) if forward_port
           update_vm_sizing(id, cpus: config[:cpus], memory: config[:memory])
           register_shared_folder(id, folder) if folder
+          verify_host_only_network(id) if config[:network_mode] == "host-only"
           utmctl("start", id, timeout: 120)
           id
         end

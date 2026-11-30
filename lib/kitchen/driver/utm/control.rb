@@ -111,7 +111,8 @@ module Kitchen
                 set vmConfig to get configuration of targetVM
                 set adapters to get network interfaces of vmConfig
                 if (count of adapters) is not 1 then return false
-                if mode of first item of adapters is not host then return false
+                set adapter to first item of adapters
+                if mode of adapter is not host or isolate from host of adapter then return false
                 set customArguments to get qemu additional arguments of vmConfig
                 return (count of customArguments) is 0
               end tell
