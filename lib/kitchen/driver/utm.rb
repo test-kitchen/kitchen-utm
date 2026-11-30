@@ -10,6 +10,8 @@ require "kitchen/state_file"
 require "net/ssh"
 require_relative "utm/control"
 require_relative "utm/box_preparation"
+require_relative "utm/disk_attachment"
+require_relative "utm/shared_folder"
 require_relative "utm/snapshots"
 
 module Kitchen
@@ -17,6 +19,7 @@ module Kitchen
     class Utm < Base
       include Box::Source
       include UtmControl
+      include UtmSharedFolder
       include UtmSnapshots
 
       default_config :utmctl, "/Applications/UTM.app/Contents/MacOS/utmctl"
@@ -26,25 +29,38 @@ module Kitchen
       default_config :ssh_host
       default_config :ssh_port
       default_config :ssh_forward_port
+      default_config :network_mode, "inherit"
       default_config :cpus
       default_config :memory
+      default_config :headless, false
+      default_config :disk_size_mib
+      default_config :boot_iso
+      default_config :synced_folders, []
       default_config :ip_timeout, 180
       default_config :graceful_halt_timeout, 60
       default_config :reboot_timeout, 180
 
+      INTERRUPTED_DISK_ATTACHMENT = "UTM disk attachment was interrupted. Run kitchen destroy before recreating it.".freeze
+      MAX_DISK_SIZE_MIB = (2**63 - 1) / (1024 * 1024)
+
       def create(state)
         validate_sizing
+        validate_headless(state)
+        validate_disk_size(state, require_attached: false)
+        boot_iso = validate_boot_iso(state)
+        validate_network_mode(state)
+        folder = shared_folder(state)
         forward_port = validate_ssh_forward(state)
-        discovery_timeout = ip_discovery_timeout unless forward_port || config[:ssh_host]
+        discovery_timeout = ip_discovery_timeout if folder || !(forward_port || config[:ssh_host])
         vm = managed_vm(state)
         unless vm
           if state[:utm_uuid]
             raise ActionFailed, "UTM cannot find the saved VM. Run kitchen destroy before recreating it."
           end
 
-          prepare_identity(state, forward_port)
+          prepare_identity(state, forward_port, folder, boot_iso)
           source = box_source("utm", state) { checkpoint(state) }
-          state[:utm_uuid] = import_box(source, state.fetch(:utm_name))
+          state[:utm_uuid] = import_box(source, state.fetch(:utm_name), folder)
           checkpoint(state)
           vm = managed_vm(state)
           raise ActionFailed, "UTM did not register the imported VM" unless vm
@@ -55,23 +71,35 @@ module Kitchen
           state[:utm_uuid] = uuid
           checkpoint(state)
         end
+        prepare_blank_disk(state, uuid, status)
         if %w[stopped paused].include?(status)
           with_start_lock do
             check_forward_port(forward_port) if forward_port && status == "stopped"
+            ensure_boot_iso(uuid, boot_iso) if boot_iso
+            register_shared_folder(uuid, folder) if folder && status == "stopped"
+            verify_host_only_network(uuid) if config[:network_mode] == "host-only"
             utmctl("start", uuid, timeout: 120)
           end
+        else
+          with_start_lock { ensure_boot_iso(uuid, boot_iso) } if boot_iso
+          verify_host_only_network(uuid) if config[:network_mode] == "host-only"
         end
+        mount_shared_folder(uuid, folder, discovery_timeout) if folder
         configure_endpoint(state, uuid, forward_port, discovery_timeout)
       end
 
       def destroy(state)
-        if (vm = managed_vm(state))
-          uuid, status = vm
-          utmctl("stop", uuid, "--force", timeout: 120) unless status == "stopped"
-          utmctl("delete", uuid, timeout: 120)
+        if state[:utm_disk_size_mib] || state[:utm_blank_disk_id] || config[:disk_size_mib]
+          with_start_lock do
+            attachment_uuid = destroy_vm(state) || state[:utm_uuid]
+            disk_attachment(attachment_uuid).delete if UUID.match?(attachment_uuid.to_s)
+          end
+        else
+          destroy_vm(state)
         end
         release_box_source(state)
-        %i[utm_uuid utm_name utm_ssh_forward_port hostname port].each { |key| state.delete(key) }
+        %i[utm_uuid utm_name utm_ssh_forward_port utm_network_mode utm_headless hostname port].each { |key| state.delete(key) }
+        %i[utm_disk_size_mib utm_disk_attachment_started utm_blank_disk_id utm_shared_folder utm_boot_iso].each { |key| state.delete(key) }
       end
 
       def status(state)
@@ -96,7 +124,14 @@ module Kitchen
       end
 
       def resume(state)
-        change_suspend_state(state, "start", from: "paused", to: "started")
+        validate_headless(state)
+        validate_disk_size(state)
+        validate_network_mode(state)
+        shared_folder(state)
+        boot_iso = validate_boot_iso(state)
+        change_suspend_state(state, "start", from: "paused", to: "started") do |uuid|
+          ensure_boot_iso(uuid, boot_iso) if boot_iso
+        end
       end
 
       def halt(state)
@@ -120,10 +155,45 @@ module Kitchen
         wait_for_halt(uuid, deadline, timeout)
       end
 
+      def resize_disk(state, size_mib)
+        unless valid_disk_size?(size_mib)
+          raise ActionFailed, "The disk size must be an integer from 1 to #{MAX_DISK_SIZE_MIB} MiB"
+        end
+
+        with_start_lock do
+          uuid, status = require_managed_power_vm(state)
+          raise ActionFailed, "Shut down the UTM VM before resizing its Kitchen disk" unless status == "stopped"
+
+          record = disk_attachment(uuid).read
+          unless record && record[:drive_id]
+            raise ActionFailed, "No verified Kitchen disk attachment is recorded for UTM VM #{uuid}"
+          end
+          if size_mib < record[:size_mib]
+            raise ActionFailed, "Cannot shrink the Kitchen disk"
+          end
+          unless record[:image_identity]
+            raise ActionFailed, "The original Kitchen disk image identity is unavailable. Recreate the VM before resizing."
+          end
+
+          drive_id = record.fetch(:drive_id)
+          image = disk_image_path(uuid, drive_id)
+          unless disk_image_identity(image) == record[:image_identity]
+            raise ActionFailed, "The recorded Kitchen disk image was replaced"
+          end
+          resize_blank_disk(uuid, drive_id, image, size_mib)
+          nil
+        end
+      end
+
       def reload(state)
+        boot_iso = validate_boot_iso(state)
         validate_sizing
+        validate_headless(state)
+        validate_disk_size(state)
+        validate_network_mode(state)
+        folder = shared_folder(state)
         forward_port = validate_ssh_forward(state)
-        discovery_timeout = ip_discovery_timeout unless forward_port || config[:ssh_host]
+        discovery_timeout = ip_discovery_timeout if folder || !(forward_port || config[:ssh_host])
         halt(state)
         state.delete(:hostname)
         state.delete(:port)
@@ -133,14 +203,22 @@ module Kitchen
           raise ActionFailed, "UTM VM #{id} is #{status}; reload requires a stopped VM" unless status == "stopped"
 
           check_forward_port(forward_port) if forward_port
+          ensure_boot_iso(id, boot_iso) if boot_iso
           update_vm_sizing(id, cpus: config[:cpus], memory: config[:memory])
+          register_shared_folder(id, folder) if folder
+          verify_host_only_network(id) if config[:network_mode] == "host-only"
           utmctl("start", id, timeout: 120)
           id
         end
+        mount_shared_folder(uuid, folder, discovery_timeout) if folder
         configure_endpoint(state, uuid, forward_port, discovery_timeout)
       end
 
       def reboot(state)
+        validate_headless(state)
+        validate_disk_size(state)
+        validate_network_mode(state)
+        folder = shared_folder(state)
         timeout = Float(config[:reboot_timeout], exception: false)
         unless timeout&.finite? && timeout.positive?
           raise ActionFailed, "driver.reboot_timeout must be a positive, finite number of seconds"
@@ -148,10 +226,11 @@ module Kitchen
 
         uuid, status = require_managed_power_vm(state)
         raise ActionFailed, "UTM VM #{uuid} must be running before reboot" unless status == "started"
+        verify_host_only_network(uuid) if config[:network_mode] == "host-only"
 
         forward_port = validate_ssh_forward(state)
         discover_endpoint = !(forward_port || config[:ssh_host])
-        discovery_timeout = ip_discovery_timeout if discover_endpoint
+        discovery_timeout = ip_discovery_timeout if folder || discover_endpoint
         marker = "/var/tmp/kitchen-utm-reboot-#{SecureRandom.uuid}"
         boot_id = "/proc/sys/kernel/random/boot_id"
         submit = "set -C; umask 077; cat #{boot_id} > #{marker} && " \
@@ -187,6 +266,7 @@ module Kitchen
         state.delete(:port)
         state[:port] = connection_state[:port] if connection_state.key?(:port)
         remove_reboot_marker(connection_state, marker)
+        mount_shared_folder(uuid, folder, discovery_timeout) if folder
       rescue Timeout::Error
         raise ActionFailed, "UTM VM #{uuid} did not confirm a new guest boot within #{timeout} seconds"
       rescue Kitchen::Transport::TransportFailed, Net::SSH::Exception, IOError, SystemCallError => e
@@ -256,12 +336,14 @@ module Kitchen
       def change_suspend_state(state, command, from:, to:)
         with_start_lock do
           uuid, status = require_managed_power_vm(state)
+          verify_host_only_network(uuid) if command == "start" && config[:network_mode] == "host-only"
           return if status == to
 
           unless status == from
             raise ActionFailed, "UTM VM #{uuid} is #{status}; expected #{from} before requesting #{to}"
           end
 
+          yield uuid if block_given?
           utmctl(command, uuid, timeout: 120)
           nil
         end
@@ -308,22 +390,151 @@ module Kitchen
         port
       end
 
+      def validate_network_mode(state)
+        mode = config[:network_mode]
+        unless %w[inherit host-only].include?(mode)
+          raise ActionFailed, "driver.network_mode must be inherit or host-only"
+        end
+        if mode == "host-only" && config[:ssh_forward_port]
+          raise ActionFailed, "driver.network_mode host-only cannot be combined with driver.ssh_forward_port"
+        end
+        if (state[:utm_name] || state[:utm_uuid]) && mode != state.fetch(:utm_network_mode, "inherit")
+          raise ActionFailed, "Run kitchen destroy before changing driver.network_mode"
+        end
+      end
+
+      def validate_headless(state)
+        headless = config[:headless]
+        unless headless == true || headless == false
+          raise ActionFailed, "driver.headless must be true or false"
+        end
+        if (state[:utm_name] || state[:utm_uuid]) && headless != state.fetch(:utm_headless, false)
+          raise ActionFailed, "Run kitchen destroy before changing driver.headless"
+        end
+      end
+
+      def validate_boot_iso(state)
+        value = config[:boot_iso]
+        unless value.nil?
+          unless value.is_a?(String) && !value.empty? && !value.include?("\0")
+            raise ActionFailed, "driver.boot_iso must be a path to a readable local ISO file"
+          end
+
+          path = File.realpath(File.expand_path(value, config[:kitchen_root]))
+          unless File.file?(path) && File.readable?(path)
+            raise ActionFailed, "driver.boot_iso must be a path to a readable local ISO file"
+          end
+        end
+        if (state[:utm_name] || state[:utm_uuid]) && path != state[:utm_boot_iso]
+          raise ActionFailed, "Run kitchen destroy before changing driver.boot_iso"
+        end
+
+        path
+      rescue SystemCallError, ArgumentError
+        raise ActionFailed, "driver.boot_iso must be a path to a readable local ISO file"
+      end
+
+      def validate_disk_size(state, require_attached: true)
+        size = config[:disk_size_mib]
+        unless size.nil? || valid_disk_size?(size)
+          raise ActionFailed, "driver.disk_size_mib must be an integer from 1 to #{MAX_DISK_SIZE_MIB} MiB"
+        end
+        if (state[:utm_name] || state[:utm_uuid]) && size != state[:utm_disk_size_mib]
+          raise ActionFailed, "Run kitchen destroy before changing driver.disk_size_mib"
+        end
+        return unless require_attached && size
+
+        record = disk_attachment(state[:utm_uuid]).read if UUID.match?(state[:utm_uuid].to_s)
+        if record ? record[:drive_id].nil? : state[:utm_disk_attachment_started]
+          raise ActionFailed, INTERRUPTED_DISK_ATTACHMENT
+        end
+        return if record && record[:size_mib] == size
+        return if !record && state[:utm_blank_disk_id]
+
+        raise ActionFailed, "Run kitchen create to attach the Kitchen disk before powering on the VM"
+      end
+
+      def valid_disk_size?(size)
+        size.is_a?(Integer) && (1..MAX_DISK_SIZE_MIB).cover?(size)
+      end
+
+      def prepare_blank_disk(state, uuid, status)
+        size = config[:disk_size_mib]
+        return unless size
+
+        with_start_lock do
+          saved = state_file.read
+          unless saved[:utm_uuid] == uuid
+            raise ActionFailed, "The saved UTM VM changed before attaching the Kitchen disk. Retry kitchen create."
+          end
+          validate_disk_size(saved, require_attached: false)
+          attachment = disk_attachment(uuid)
+          if (record = attachment.read)
+            raise ActionFailed, INTERRUPTED_DISK_ATTACHMENT unless record[:drive_id]
+            unless record[:size_mib] == size
+              raise ActionFailed, "Run kitchen destroy before changing driver.disk_size_mib"
+            end
+          end
+          if !record && saved[:utm_disk_attachment_started]
+            raise ActionFailed, INTERRUPTED_DISK_ATTACHMENT
+          end
+          drive_id = record ? record[:drive_id] : saved[:utm_blank_disk_id]
+          image_identity = nil
+          unless drive_id
+            unless status == "stopped"
+              raise ActionFailed, "UTM VM #{uuid} must be stopped before attaching the Kitchen disk"
+            end
+
+            attachment.write(size, nil)
+            drive_id = attach_blank_disk(uuid, size)
+            image_identity = disk_image_identity(disk_image_path(uuid, drive_id))
+          end
+          attachment.write(size, drive_id, image_identity: image_identity) unless record
+          state[:utm_blank_disk_id] = drive_id
+          state.delete(:utm_disk_attachment_started)
+          checkpoint(state)
+        end
+      end
+
+      def disk_attachment(uuid)
+        UtmDiskAttachment.new(config[:kitchen_root], uuid)
+      end
+
+      def destroy_vm(state)
+        vm = managed_vm(state)
+        return unless vm
+
+        uuid, status = vm
+        utmctl("stop", uuid, "--force", timeout: 120) unless status == "stopped"
+        utmctl("delete", uuid, timeout: 120)
+        uuid
+      end
+
       def check_forward_port(port)
         TCPServer.open("127.0.0.1", port) { |_listener| }
       rescue Errno::EADDRINUSE, Errno::EACCES => e
         raise ActionFailed, "Cannot use SSH forwarding port #{port}: #{e.message}"
       end
 
-      def prepare_identity(state, forward_port)
+      def prepare_identity(state, forward_port, folder, boot_iso)
         return if state[:utm_name]
 
         state[:utm_name] = "kitchen-#{SecureRandom.uuid}"
         state[:utm_ssh_forward_port] = forward_port if forward_port
+        state[:utm_network_mode] = config[:network_mode] if config[:network_mode] != "inherit"
+        state[:utm_headless] = true if config[:headless]
+        state[:utm_disk_size_mib] = config[:disk_size_mib] if config[:disk_size_mib]
+        state[:utm_shared_folder] = folder if folder
+        state[:utm_boot_iso] = boot_iso if boot_iso
         checkpoint(state)
       end
 
       def checkpoint(state)
-        StateFile.new(config[:kitchen_root], instance.name).write(state)
+        state_file.write(state)
+      end
+
+      def state_file
+        StateFile.new(config[:kitchen_root], instance.name)
       end
 
       def managed_vm(state)
@@ -337,10 +548,12 @@ module Kitchen
         matches.first
       end
 
-      def import_box(source, name)
+      def import_box(source, name, folder)
         preparation = UtmBoxPreparation.new(method(:command))
         preparation.with_prepared_bundle(source, name: name, ssh_forward_port: config[:ssh_forward_port],
-                                         cpus: config[:cpus], memory: config[:memory]) do |bundle|
+                                         cpus: config[:cpus], memory: config[:memory], headless: config[:headless],
+                                         network_mode: config[:network_mode],
+                                         shared_folder_readonly: folder&.fetch(:readonly)) do |bundle|
           import_vm(bundle)
         end
       end

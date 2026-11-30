@@ -24,7 +24,7 @@ class UtmSpec < Minitest::Test
       "fixture.box"
     end
 
-    def import_box(_, name)
+    def import_box(_, name, _folder)
       uuid = "ab2900f1-9f65-4091-83ac-f86601e01773"
       @vms << [uuid, "stopped", name]
       @events << [:import, uuid]
@@ -62,6 +62,66 @@ class UtmSpec < Minitest::Test
         raise Kitchen::ActionFailed, "simulated UTM start failure" if fail_start
       end
       super
+    end
+  end
+
+  class DiskProbe < FakeUtm
+    attr_accessor :fail_attachment, :attachment_identity
+
+    private
+
+    def state_file
+      latest = @events.reverse.find { |event| event.first == :checkpoint }
+      Struct.new(:read).new(latest.last)
+    end
+
+    def attach_blank_disk(uuid, size)
+      @events << [:attach_blank_disk, uuid, size, disk_attachment(uuid).read]
+      raise Kitchen::ActionFailed, "simulated attachment failure" if fail_attachment
+
+      "test-drive"
+    end
+
+    def disk_image_path(_uuid, drive_id)
+      File.join(config[:kitchen_root], "#{drive_id}.qcow2")
+    end
+
+    def disk_image_identity(_image)
+      attachment_identity || [1, 2, 3, 4]
+    end
+
+    def resize_blank_disk(uuid, drive_id, _image, size)
+      @events << [:resize_blank_disk, uuid, drive_id, size]
+    end
+  end
+
+  class BootIsoProbe < FakeUtm
+    attr_accessor :fail_attachment
+
+    private
+
+    def ensure_boot_iso(uuid, path)
+      @events << [:ensure_boot_iso, uuid, path]
+      raise Kitchen::ActionFailed, "simulated ISO attachment failure" if fail_attachment
+    end
+  end
+
+  class SharedFolderProbe < FakeUtm
+    private
+
+    def update_shared_folder(uuid, source)
+      @events << [:register_share, uuid, source]
+    end
+  end
+
+  class NetworkModeProbe < FakeUtm
+    attr_accessor :network_valid
+
+    private
+
+    def verify_host_only_network(uuid)
+      @events << [:verify_host_only_network, uuid]
+      raise Kitchen::ActionFailed, "unexpected network" if network_valid == false
     end
   end
 
@@ -193,6 +253,54 @@ class UtmSpec < Minitest::Test
     assert_equal 2222, @state[:port]
   end
 
+  def test_boot_iso_is_checkpointed_and_verified_before_every_start
+    Dir.mktmpdir do |root|
+      file = File.join(root, "first boot.iso")
+      File.write(file, "test data")
+      file = File.realpath(file)
+      driver = BootIsoProbe.new(kitchen_root: root, boot_iso: "first boot.iso", ssh_host: "127.0.0.1")
+      driver.fail_attachment = true
+
+      assert_raises(Kitchen::ActionFailed) { driver.create(@state) }
+      uuid = @state.fetch(:utm_uuid)
+      assert_equal file, driver.events.first.last.fetch(:utm_boot_iso)
+      assert_equal [:ensure_boot_iso, uuid, file], driver.events.last
+      assert_empty driver.events.select { |event| event.first == "start" }
+
+      driver.fail_attachment = false
+      driver.create(@state)
+      assert_equal [[:ensure_boot_iso, uuid, file], ["start", uuid]], driver.events.last(2)
+      assert_equal 1, driver.events.count { |event| event.first == :import }
+
+      driver.destroy(@state)
+      assert_equal "test data", File.read(file)
+      refute @state.key?(:utm_boot_iso)
+    end
+  end
+
+  def test_invalid_boot_iso_cannot_import_vm
+    [false, "", "missing/path.iso"].each do |value|
+      driver = BootIsoProbe.new(boot_iso: value, ssh_host: "127.0.0.1")
+      error = assert_raises(Kitchen::ActionFailed) { driver.create(@state) }
+      assert_match(/driver.boot_iso must be a path/, error.message)
+      assert_empty driver.events
+    end
+  end
+
+  def test_boot_iso_configuration_cannot_change_on_existing_vm
+    Dir.mktmpdir do |root|
+      file = File.join(root, "another.iso")
+      File.write(file, "test data")
+      driver = BootIsoProbe.new(boot_iso: file, ssh_host: "127.0.0.1")
+      @state[:utm_name] = "kitchen-existing"
+      @state[:utm_boot_iso] = File.join(root, "previous.iso")
+
+      error = assert_raises(Kitchen::ActionFailed) { driver.create(@state) }
+      assert_match(/Run kitchen destroy before changing driver.boot_iso/, error.message)
+      assert_empty driver.events
+    end
+  end
+
   def test_recovers_import_by_name_and_destroys_by_uuid_after_rename
     @state[:utm_name] = "kitchen-recovery"
     @driver.vms = [["owned", "started", "kitchen-recovery"], ["other", "started", "other VM"]]
@@ -220,6 +328,216 @@ class UtmSpec < Minitest::Test
     assert_empty @state
   end
 
+  def test_checkpoints_headless_mode_and_requires_recreation_to_change_it
+    driver = FakeUtm.new(headless: true, ssh_host: "127.0.0.1")
+    driver.create(@state)
+
+    assert_equal true, driver.events.first.last[:utm_headless]
+    assert_equal true, @state[:utm_headless]
+    error = assert_raises(Kitchen::ActionFailed) { FakeUtm.new.create(@state) }
+    assert_match(/destroy before changing driver.headless/, error.message)
+    driver.destroy(@state)
+    refute @state.key?(:utm_headless)
+  end
+
+  def test_registers_a_readonly_share_before_start_and_mounts_afterward
+    Dir.mktmpdir do |root|
+      driver = SharedFolderProbe.new(kitchen_root: root, ssh_host: "127.0.0.1",
+                                     synced_folders: [["data", "/mnt/fixtures", { create: true, readonly: true }]])
+      driver.create(@state)
+
+      uuid = @state.fetch(:utm_uuid)
+      assert File.directory?(File.join(root, "data"))
+      assert_equal "/mnt/fixtures", @state.fetch(:utm_shared_folder).fetch(:target)
+      register = driver.events.index([:register_share, uuid, File.realpath(File.join(root, "data"))])
+      assert_equal ["start", uuid], driver.events[register + 1]
+      assert_equal ["exec", uuid, "--cmd", "/bin/true"], driver.events[register + 2]
+      assert_equal ["exec", uuid], driver.events[register + 3].first(2)
+      assert_equal ["/mnt/fixtures", "ro"], driver.events[register + 3].last(2)
+
+      error = assert_raises(Kitchen::ActionFailed) { SharedFolderProbe.new.create(@state) }
+      assert_match(/destroy before changing driver.synced_folders/, error.message)
+      driver.destroy(@state)
+      refute @state.key?(:utm_shared_folder)
+      assert File.directory?(File.join(root, "data"))
+    end
+  end
+
+  def test_rejects_multiple_active_synced_folders_before_import
+    driver = SharedFolderProbe.new(synced_folders: [["fixtures", "/fixtures"], ["results", "/results"]])
+    assert_raises(Kitchen::ActionFailed) { driver.create(@state) }
+    assert_empty driver.events
+  end
+
+  def test_records_host_only_mode_and_rejects_drift
+    driver = NetworkModeProbe.new(network_mode: "host-only", ssh_host: "127.0.0.1")
+    driver.create(@state)
+    assert_equal "host-only", driver.events.first.last[:utm_network_mode]
+    error = assert_raises(Kitchen::ActionFailed) { FakeUtm.new.create(@state) }
+    assert_match(/destroy before changing driver.network_mode/, error.message)
+    driver.destroy(@state)
+    refute @state.key?(:utm_network_mode)
+  end
+
+  def test_host_only_rechecks_native_topology_before_start
+    driver = NetworkModeProbe.new(network_mode: "host-only", ssh_host: "127.0.0.1")
+    driver.network_valid = false
+    assert_raises(Kitchen::ActionFailed) { driver.create(@state) }
+    assert_includes driver.events, [:verify_host_only_network, @state[:utm_uuid]]
+    refute driver.events.any? { |event| event.first == "start" }
+  end
+
+  def test_host_only_rejects_ssh_forwarding_before_creating_vm
+    driver = FakeUtm.new(network_mode: "host-only", ssh_forward_port: 23221)
+    error = assert_raises(Kitchen::ActionFailed) { driver.create(@state) }
+    assert_match(/cannot be combined with driver.ssh_forward_port/, error.message)
+    assert_empty driver.events
+  end
+
+  def test_rejects_retargeted_synced_folder_before_touching_vm
+    Dir.mktmpdir do |root|
+      intended = File.join(root, "intended")
+      other = File.join(root, "other")
+      FileUtils.mkdir_p([intended, other])
+      alias_path = File.join(root, "alias")
+      File.symlink(intended, alias_path)
+      driver = SharedFolderProbe.new(kitchen_root: root, ssh_host: "127.0.0.1", synced_folders: [["alias", "/fixtures"]])
+      driver.create(@state)
+
+      File.unlink(alias_path)
+      File.symlink(other, alias_path)
+      event_count = driver.events.size
+      error = assert_raises(Kitchen::ActionFailed) { driver.create(@state) }
+      assert_match(/destroy before changing driver.synced_folders/, error.message)
+      assert_equal event_count, driver.events.size
+    end
+  end
+
+  def test_does_not_create_share_directory_after_parent_path_changes
+    Dir.mktmpdir do |root|
+      intended = File.join(root, "intended")
+      other = File.join(root, "other")
+      FileUtils.mkdir_p([intended, other])
+      driver = SharedFolderProbe.new(kitchen_root: root, synced_folders: [["intended/new", "/fixtures", { create: true }]])
+      folder = driver.send(:shared_folder, @state)
+      File.rename(intended, File.join(root, "original"))
+      File.symlink(other, intended)
+
+      assert_raises(Kitchen::ActionFailed) { driver.send(:register_shared_folder, "ignored-uuid", folder) }
+      refute File.exist?(File.join(other, "new"))
+      assert_empty driver.events
+    end
+  end
+
+  def test_validates_share_root_and_agent_timeout_before_import
+    [{ target: "//..", timeout: 1 }, { target: "/fixtures", timeout: -1 }].each do |entry|
+      driver = SharedFolderProbe.new(kitchen_root: Dir.tmpdir, ssh_host: "127.0.0.1", ip_timeout: entry[:timeout],
+                                     synced_folders: [["data", entry[:target]]])
+      assert_raises(Kitchen::ActionFailed) { driver.create(@state) }
+      assert_empty driver.events
+    end
+  end
+
+  def test_utm_command_failure_is_valid_utf8_for_kitchen_logging
+    error = assert_raises(Kitchen::ActionFailed) do
+      @driver.send(:command, "/bin/sh", "-c", "printf 'UTM isn’t ready\\377' >&2; exit 1")
+    end
+    assert_equal Encoding::UTF_8, error.message.encoding
+    assert error.message.valid_encoding?
+    assert_includes error.message, "UTM isn’t ready"
+  end
+
+  def test_checkpoints_disposable_disk_before_first_boot_and_reuses_it
+    Dir.mktmpdir do |root|
+      driver = DiskProbe.new(kitchen_root: root, disk_size_mib: 48, ssh_host: "127.0.0.1")
+      driver.create(@state)
+
+      attach_index = driver.events.index { |event| event.first == :attach_blank_disk }
+      assert_equal({ size_mib: 48, drive_id: nil }, driver.events[attach_index].last)
+      assert_equal "test-drive", driver.events[attach_index + 1].last[:utm_blank_disk_id]
+      assert_equal "start", driver.events[attach_index + 2].first
+      stale_state = driver.events[attach_index - 1].last.dup
+      driver.create(stale_state)
+      assert_equal "test-drive", stale_state[:utm_blank_disk_id]
+      assert_equal 1, driver.events.count { |event| event.first == :attach_blank_disk }
+      assert_raises(Kitchen::ActionFailed) { DiskProbe.new(disk_size_mib: 64).create(@state) }
+
+      driver.destroy(@state)
+      refute @state.key?(:utm_blank_disk_id)
+      refute @state.key?(:utm_disk_size_mib)
+      assert_empty Dir.glob(File.join(root, ".kitchen", "utm-disks", "*"))
+    end
+  end
+
+  def test_interrupted_attachment_cannot_add_another_disk_or_boot
+    Dir.mktmpdir do |root|
+      driver = DiskProbe.new(kitchen_root: root, disk_size_mib: 48, ssh_host: "127.0.0.1")
+      driver.fail_attachment = true
+      assert_raises(Kitchen::ActionFailed) { driver.create(@state) }
+
+      stale_state = @state.dup
+      changed_driver = DiskProbe.new(kitchen_root: root, disk_size_mib: 64, ssh_host: "127.0.0.1")
+      assert_raises(Kitchen::ActionFailed) { changed_driver.create(stale_state) }
+      driver.send(:checkpoint, stale_state)
+
+      %i[create reload resume reboot].each do |action|
+        error = assert_raises(Kitchen::ActionFailed) { driver.public_send(action, stale_state) }
+        assert_match(/attachment was interrupted/, error.message)
+      end
+      assert_equal 1, driver.events.count { |event| event.first == :attach_blank_disk }
+      refute driver.events.any? { |event| event.first == "start" }
+    end
+  end
+
+  def test_resize_targets_the_recorded_drive_of_a_stopped_vm
+    Dir.mktmpdir do |root|
+      driver = DiskProbe.new(kitchen_root: root, disk_size_mib: 48, ssh_host: "127.0.0.1")
+      driver.create(@state)
+      uuid = @state.fetch(:utm_uuid)
+      driver.resize_disk(@state, 64)
+      assert_equal [:resize_blank_disk, uuid, "test-drive", 64], driver.events.last
+      assert_equal 48, @state[:utm_disk_size_mib]
+
+      error = assert_raises(Kitchen::ActionFailed) { driver.resize_disk(@state, 32) }
+      assert_match(/Cannot shrink/, error.message)
+      driver.attachment_identity = [1, 3, 3, 4]
+      error = assert_raises(Kitchen::ActionFailed) { driver.resize_disk(@state, 80) }
+      assert_match(/disk image was replaced/, error.message)
+      driver.vms = [[uuid, "started", "managed"]]
+      error = assert_raises(Kitchen::ActionFailed) { driver.resize_disk(@state, 80) }
+      assert_match(/Shut down the UTM VM/, error.message)
+      assert_equal 1, driver.events.count { |event| event.first == :resize_blank_disk }
+    end
+  end
+
+  def test_resize_requires_a_completed_owned_attachment
+    Dir.mktmpdir do |root|
+      driver = DiskProbe.new(kitchen_root: root, ssh_host: "127.0.0.1")
+      driver.create(@state)
+      error = assert_raises(Kitchen::ActionFailed) { driver.resize_disk(@state, 64) }
+      assert_match(/No verified Kitchen disk attachment/, error.message)
+      refute driver.events.any? { |event| event.first == :resize_blank_disk }
+    end
+  end
+
+  def test_rejects_sizes_that_would_overflow_utm_byte_conversion
+    size = 2**43
+    driver = DiskProbe.new(disk_size_mib: size, ssh_host: "127.0.0.1")
+    assert_raises(Kitchen::ActionFailed) { driver.create(@state) }
+    assert_raises(Kitchen::ActionFailed) { driver.resize_disk(@state, size) }
+    assert_empty driver.events
+  end
+
+  def test_rejects_changed_headless_mode_before_powering_on_existing_vm
+    driver = FakeUtm.new(headless: true)
+    state = { utm_uuid: "ab2900f1-9f65-4091-83ac-f86601e01773" }
+    %i[create reload resume reboot].each do |action|
+      error = assert_raises(Kitchen::ActionFailed) { driver.public_send(action, state) }
+      assert_match(/destroy before changing driver.headless/, error.message)
+    end
+    assert_empty driver.events
+  end
+
   def test_rejects_invalid_sizing_before_creating_vm
     [{ cpus: 0 }, { memory: "1536" }].each do |invalid_config|
       driver = FakeUtm.new(invalid_config)
@@ -228,6 +546,16 @@ class UtmSpec < Minitest::Test
       assert_empty driver.events
       assert_empty @state
     end
+  end
+
+  def test_rejects_disk_byte_size_overflow_before_creating_vm
+    driver = FakeUtm.new(disk_size_mib: Kitchen::Driver::Utm::MAX_DISK_SIZE_MIB + 1)
+
+    error = assert_raises(Kitchen::ActionFailed) { driver.create(@state) }
+
+    assert_match(/driver\.disk_size_mib must be an integer/, error.message)
+    assert_empty driver.events
+    assert_empty @state
   end
 
   def test_start_holds_shared_lock_and_failure_releases_it
