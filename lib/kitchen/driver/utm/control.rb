@@ -79,11 +79,27 @@ module Kitchen
 
       def utm_app_path
         tool = config[:utmctl]
-        resolved = File.realpath(tool)
+        unless tool.is_a?(String) && !tool.empty? && !tool.include?("\0")
+          raise ActionFailed, "Could not resolve the configured utmctl path: expected a non-empty executable path"
+        end
+
+        candidates = if tool.include?(File::SEPARATOR)
+                       [tool]
+                     else
+                       search_path = ENV.fetch("PATH", "/usr/bin:/bin")
+                       search_path = "." if search_path.empty?
+                       search_path.split(File::PATH_SEPARATOR, -1).map do |directory|
+                         File.join(directory.empty? ? "." : directory, tool)
+                       end
+                     end
+        executable = candidates.find { |path| File.file?(path) && File.executable?(path) }
+        unless executable
+          raise ActionFailed, "Could not resolve the configured utmctl path: #{tool.inspect} is not an executable file"
+        end
+
+        resolved = File.realpath(executable)
         resolved[%r{\A(.+\.app)/Contents/MacOS/[^/]+\z}, 1].to_s
-      rescue Errno::ENOENT
-        tool[%r{\A(.+\.app)/Contents/MacOS/[^/]+\z}, 1].to_s
-      rescue SystemCallError => e
+      rescue SystemCallError, ArgumentError => e
         raise ActionFailed, "Could not resolve the configured utmctl path: #{e.message}"
       end
 

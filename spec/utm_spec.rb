@@ -1,4 +1,5 @@
 require "minitest/autorun"
+require "fileutils"
 require "tmpdir"
 require "kitchen/driver/utm"
 
@@ -262,7 +263,7 @@ class UtmSpec < Minitest::Test
 
   def test_reload_applies_sizing_and_keeps_existing_vm_and_state
     uuid = "ab2900f1-9f65-4091-83ac-f86601e01773"
-    driver = ReloadProbe.new(cpus: 3, memory: 1536, ssh_forward_port: 23221)
+    driver = ReloadProbe.new(cpus: 3, memory: 1536, ssh_forward_port: 23221, utmctl: "/bin/sh")
     driver.vms = [[uuid, "stopped", "renamed VM"]]
     state = { utm_uuid: uuid, utm_name: "original", utm_ssh_forward_port: 23221, last_action: "verify",
               hostname: "old", port: 22 }
@@ -270,14 +271,36 @@ class UtmSpec < Minitest::Test
     driver.reload(state)
 
     assert_equal [:check_forward_port, 23221], driver.events[0]
-    assert_equal ["configuration", uuid, "3", "1536", "/Applications/UTM.app"], driver.events[1]
+    assert_equal ["configuration", uuid, "3", "1536", ""], driver.events[1]
     assert_equal ["start", uuid], driver.events[2]
     assert_equal [uuid, "verify", "127.0.0.1", 23221], state.values_at(:utm_uuid, :last_action, :hostname, :port)
   end
 
+  def test_reload_sends_sizing_to_the_app_found_on_path
+    uuid = "ab2900f1-9f65-4091-83ac-f86601e01773"
+    previous_path = ENV["PATH"]
+    Dir.mktmpdir("utm-reload-app-") do |directory|
+      app = File.join(File.realpath(directory), "Alternate UTM.app")
+      bin = File.join(app, "Contents", "MacOS")
+      executable = File.join(bin, "utmctl")
+      FileUtils.mkdir_p(bin)
+      File.write(executable, "#!/bin/sh\n")
+      File.chmod(0o755, executable)
+      ENV["PATH"] = bin
+      driver = ReloadProbe.new(cpus: 3, ssh_host: "127.0.0.1", utmctl: "utmctl")
+      driver.vms = [[uuid, "stopped", "original"]]
+
+      driver.reload(utm_uuid: uuid)
+
+      assert_equal [["configuration", uuid, "3", "", app], ["start", uuid]], driver.events
+    end
+  ensure
+    ENV["PATH"] = previous_path
+  end
+
   def test_reload_leaves_the_vm_stopped_if_sizing_fails
     uuid = "ab2900f1-9f65-4091-83ac-f86601e01773"
-    driver = ReloadProbe.new(cpus: 3, ssh_host: "127.0.0.1")
+    driver = ReloadProbe.new(cpus: 3, ssh_host: "127.0.0.1", utmctl: "/bin/sh")
     driver.vms = [[uuid, "stopped", "original"]]
     driver.fail_update = true
     state = { utm_uuid: uuid, hostname: "old", port: 22, last_action: "verify" }
