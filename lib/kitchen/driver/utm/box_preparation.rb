@@ -79,7 +79,7 @@ module Kitchen
           Protocol: "TCP", HostAddress: "127.0.0.1", HostPort: port,
           GuestAddress: "", GuestPort: 22,
         }
-        if networks.any? { |adapter| uses_tcp_port?(plist_value(adapter, "PortForward"), port) }
+        if networks.any? { |adapter| conflicts_with_ssh_forward?(adapter, port) }
           raise Kitchen::ActionFailed, "SSH forwarding port #{port} is already configured in the UTM box"
         end
 
@@ -89,9 +89,15 @@ module Kitchen
         @command.call("/usr/bin/plutil", "-insert", "#{path}.#{count}", "-json", JSON.generate(rule), plist)
       end
 
-      def uses_tcp_port?(forwards, port)
+      def conflicts_with_ssh_forward?(adapter, port)
+        return false unless plist_value(adapter, "Mode")&.text == "Emulated"
+
+        forwards = plist_value(adapter, "PortForward")
         forwards&.elements&.to_a("dict")&.any? do |rule|
-          plist_value(rule, "Protocol")&.text == "TCP" && plist_value(rule, "HostPort")&.text == port.to_s
+          address = plist_value(rule, "HostAddress")&.text.to_s
+          plist_value(rule, "Protocol")&.text == "TCP" &&
+            plist_value(rule, "HostPort")&.text == port.to_s &&
+            (address.empty? || %w[0.0.0.0 127.0.0.1].include?(address))
         end
       end
 

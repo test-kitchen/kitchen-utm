@@ -80,6 +80,23 @@ class BoxPreparationSpec < Minitest::Test
     assert_match(/requires a QEMU box with an Emulated VLAN adapter/, error.message)
   end
 
+  def test_ignores_inactive_rules_and_rules_on_a_different_host_address
+    archive = build_box(network: true, existing_forwards: { "Shared" => "127.0.0.1", "Emulated" => "192.0.2.2" })
+    @preparation.with_prepared_bundle(archive, name: "kitchen-test", ssh_forward_port: 23221) do
+      assert @commands.any? { |args| args[2] == "Network.1.PortForward.1" }
+    end
+  end
+
+  def test_rejects_active_loopback_and_wildcard_rules
+    ["", "0.0.0.0", "127.0.0.1"].each do |address|
+      archive = build_box(network: true, existing_forwards: { "Emulated" => address })
+      error = assert_raises(Kitchen::ActionFailed) do
+        @preparation.with_prepared_bundle(archive, name: "kitchen-test", ssh_forward_port: 23221) { flunk }
+      end
+      assert_match(/already configured/, error.message)
+    end
+  end
+
   def test_requires_exactly_one_bundle
     [[], %w[one.utm two.utm]].each do |bundles|
       archive = build_box(bundles: bundles)
@@ -92,13 +109,18 @@ class BoxPreparationSpec < Minitest::Test
 
   private
 
-  def build_box(architecture: @architecture, bundles: ["box.utm"], network: false)
+  def build_box(architecture: @architecture, bundles: ["box.utm"], network: false, existing_forwards: {})
     fixture = Dir.mktmpdir("fixture-", @directory)
     File.write(File.join(fixture, "metadata.json"), JSON.generate(provider: "utm", architecture: architecture))
     if network
       adapters = %w[Shared Emulated].map do |mode|
+        address = existing_forwards[mode]
+        rule = if address
+                 "<dict><key>Protocol</key><string>TCP</string><key>HostPort</key><integer>23221</integer>" \
+                   "<key>HostAddress</key><string>#{address}</string></dict>"
+               end
         "<dict><key>Mode</key><string>#{mode}</string><key>MacAddress</key>" \
-          "<string>00:11:22:33:44:55</string><key>PortForward</key><array/></dict>"
+          "<string>00:11:22:33:44:55</string><key>PortForward</key><array>#{rule}</array></dict>"
       end
       network_config = "<key>Network</key><array>#{adapters.join}</array>"
     end
