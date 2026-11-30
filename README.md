@@ -71,6 +71,20 @@ The driver exposes `suspend(state)` and `resume(state)` for a Kitchen instance w
 
 `halt(state)` asks a running guest to shut down and waits for UTM to report that it stopped. Set `driver.graceful_halt_timeout` to change the default deadline of 60 seconds. Kitchen reports an error when the guest does not stop by the deadline. Resume a paused guest before halting it.
 
+### Driver snapshot interface
+
+For an existing Kitchen instance, call `instance.driver.save_snapshot(name)`,
+`list_snapshots`, `restore_snapshot(id)` or `delete_snapshot(id)`. Save and list
+return snapshot records with an ID, display name, running state flag and missing
+data flag. Restore and delete take the snapshot ID from those records.
+
+Snapshot operations use UTM's AppleScript interface. See the
+[UTM snapshot requirements](https://docs.getutm.app/advanced/snapshots/) for
+supported backends and guest disk types. Shut down the VM before restoring and
+wait for any other Kitchen action on the same instance to finish.
+Restore clears Kitchen's recorded action and SSH endpoint. Run `kitchen create`
+on the same instance to start it again and resolve its endpoint.
+
 ## Release status
 
 The first public release is pending shared remote-box support in a released version of Test Kitchen. A locally built gem is a development artifact.
