@@ -134,4 +134,29 @@ class UtmSpec < Minitest::Test
       assert_equal "127.0.0.1", @state[:hostname]
     end
   end
+
+  def test_suspends_and_resumes_only_the_recorded_vm
+    uuid = "ab2900f1-9f65-4091-83ac-f86601e01773"
+    state = { utm_uuid: uuid, hostname: "127.0.0.1", port: 23221, last_action: "verify" }.freeze
+    @driver.vms = [[uuid.upcase, "started", "renamed VM"]]
+    assert_nil @driver.suspend(state)
+    assert_equal [["suspend", uuid.upcase]], @driver.events
+
+    @driver.vms.first[1] = "paused"
+    assert_nil @driver.suspend(state)
+    assert_nil @driver.resume(state)
+    assert_equal [["suspend", uuid.upcase], ["start", uuid.upcase]], @driver.events
+
+    @driver.vms.first[1] = "started"
+    assert_nil @driver.resume(state)
+    assert_equal 2, @driver.events.size
+  end
+
+  def test_resume_does_not_boot_a_stopped_or_unowned_vm
+    uuid = "ab2900f1-9f65-4091-83ac-f86601e01773"
+    @driver.vms = [[uuid, "stopped", "original"]]
+    assert_raises(Kitchen::ActionFailed) { @driver.resume(utm_name: "original") }
+    assert_raises(Kitchen::ActionFailed) { @driver.resume(utm_uuid: uuid) }
+    assert_empty @driver.events
+  end
 end

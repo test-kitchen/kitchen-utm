@@ -66,7 +66,37 @@ module Kitchen
         %i[utm_uuid utm_name utm_ssh_forward_port hostname port].each { |key| state.delete(key) }
       end
 
+      def suspend(state)
+        change_suspend_state(state, "suspend", from: "started", to: "paused")
+      end
+
+      def resume(state)
+        change_suspend_state(state, "start", from: "paused", to: "started")
+      end
+
       private
+
+      def change_suspend_state(state, command, from:, to:)
+        id = state[:utm_uuid]
+        unless UtmControl::UUID.match?(id.to_s)
+          raise ActionFailed, "No managed UTM VM UUID is recorded for this instance"
+        end
+
+        with_start_lock do
+          vm = managed_vm(utm_uuid: id)
+          raise ActionFailed, "UTM has no matching managed VM for #{id}" unless vm
+
+          uuid, status = vm
+          return if status == to
+
+          unless status == from
+            raise ActionFailed, "UTM VM #{uuid} is #{status}; expected #{from} before requesting #{to}"
+          end
+
+          utmctl(command, uuid, timeout: 120)
+          nil
+        end
+      end
 
       def validate_sizing
         %i[cpus memory].each do |setting|
