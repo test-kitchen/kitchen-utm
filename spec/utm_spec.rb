@@ -75,7 +75,7 @@ class UtmSpec < Minitest::Test
     end
 
     def attach_blank_disk(uuid, size)
-      @events << [:attach_blank_disk, uuid, size]
+      @events << [:attach_blank_disk, uuid, size, disk_attachment(uuid).read]
       raise Kitchen::ActionFailed, "simulated attachment failure" if fail_attachment
 
       "test-drive"
@@ -243,41 +243,45 @@ class UtmSpec < Minitest::Test
   end
 
   def test_checkpoints_disposable_disk_before_first_boot_and_reuses_it
-    driver = DiskProbe.new(disk_size_mib: 48, ssh_host: "127.0.0.1")
-    driver.create(@state)
+    Dir.mktmpdir do |root|
+      driver = DiskProbe.new(kitchen_root: root, disk_size_mib: 48, ssh_host: "127.0.0.1")
+      driver.create(@state)
 
-    attach_index = driver.events.index { |event| event.first == :attach_blank_disk }
-    assert_equal true, driver.events[attach_index - 1].last[:utm_disk_attachment_started]
-    assert_equal "test-drive", driver.events[attach_index + 1].last[:utm_blank_disk_id]
-    assert_equal "start", driver.events[attach_index + 2].first
-    refute @state.key?(:utm_disk_attachment_started)
-    stale_state = driver.events[attach_index - 1].last.except(:utm_disk_attachment_started)
-    driver.create(stale_state)
-    assert_equal "test-drive", stale_state[:utm_blank_disk_id]
-    assert_equal 1, driver.events.count { |event| event.first == :attach_blank_disk }
-    assert_raises(Kitchen::ActionFailed) { DiskProbe.new(disk_size_mib: 64).create(@state) }
+      attach_index = driver.events.index { |event| event.first == :attach_blank_disk }
+      assert_equal({ size_mib: 48, drive_id: nil }, driver.events[attach_index].last)
+      assert_equal "test-drive", driver.events[attach_index + 1].last[:utm_blank_disk_id]
+      assert_equal "start", driver.events[attach_index + 2].first
+      stale_state = driver.events[attach_index - 1].last.dup
+      driver.create(stale_state)
+      assert_equal "test-drive", stale_state[:utm_blank_disk_id]
+      assert_equal 1, driver.events.count { |event| event.first == :attach_blank_disk }
+      assert_raises(Kitchen::ActionFailed) { DiskProbe.new(disk_size_mib: 64).create(@state) }
 
-    driver.destroy(@state)
-    refute @state.key?(:utm_blank_disk_id)
-    refute @state.key?(:utm_disk_size_mib)
+      driver.destroy(@state)
+      refute @state.key?(:utm_blank_disk_id)
+      refute @state.key?(:utm_disk_size_mib)
+      assert_empty Dir.glob(File.join(root, ".kitchen", "utm-disks", "*"))
+    end
   end
 
   def test_interrupted_attachment_cannot_add_another_disk_or_boot
-    driver = DiskProbe.new(disk_size_mib: 48, ssh_host: "127.0.0.1")
-    driver.fail_attachment = true
-    assert_raises(Kitchen::ActionFailed) { driver.create(@state) }
+    Dir.mktmpdir do |root|
+      driver = DiskProbe.new(kitchen_root: root, disk_size_mib: 48, ssh_host: "127.0.0.1")
+      driver.fail_attachment = true
+      assert_raises(Kitchen::ActionFailed) { driver.create(@state) }
 
-    stale_state = @state.except(:utm_disk_attachment_started)
-    error = assert_raises(Kitchen::ActionFailed) { driver.create(stale_state) }
-    assert_match(/attachment was interrupted/, error.message)
-    assert_equal true, stale_state[:utm_disk_attachment_started]
+      stale_state = @state.dup
+      changed_driver = DiskProbe.new(kitchen_root: root, disk_size_mib: 64, ssh_host: "127.0.0.1")
+      assert_raises(Kitchen::ActionFailed) { changed_driver.create(stale_state) }
+      driver.send(:checkpoint, stale_state)
 
-    %i[create reload resume reboot].each do |action|
-      error = assert_raises(Kitchen::ActionFailed) { driver.public_send(action, @state) }
-      assert_match(/attachment was interrupted/, error.message)
+      %i[create reload resume reboot].each do |action|
+        error = assert_raises(Kitchen::ActionFailed) { driver.public_send(action, stale_state) }
+        assert_match(/attachment was interrupted/, error.message)
+      end
+      assert_equal 1, driver.events.count { |event| event.first == :attach_blank_disk }
+      refute driver.events.any? { |event| event.first == "start" }
     end
-    assert_equal 1, driver.events.count { |event| event.first == :attach_blank_disk }
-    refute driver.events.any? { |event| event.first == "start" }
   end
 
   def test_rejects_changed_headless_mode_before_powering_on_existing_vm

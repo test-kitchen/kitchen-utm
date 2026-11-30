@@ -9,6 +9,7 @@ require "kitchen/state_file"
 require "net/ssh"
 require_relative "utm/control"
 require_relative "utm/box_preparation"
+require_relative "utm/disk_attachment"
 
 module Kitchen
   module Driver
@@ -30,6 +31,8 @@ module Kitchen
       default_config :ip_timeout, 180
       default_config :graceful_halt_timeout, 60
       default_config :reboot_timeout, 180
+
+      INTERRUPTED_DISK_ATTACHMENT = "UTM disk attachment was interrupted. Run kitchen destroy before recreating it.".freeze
 
       def create(state)
         validate_sizing
@@ -67,10 +70,13 @@ module Kitchen
       end
 
       def destroy(state)
-        if (vm = managed_vm(state))
-          uuid, status = vm
-          utmctl("stop", uuid, "--force", timeout: 120) unless status == "stopped"
-          utmctl("delete", uuid, timeout: 120)
+        if state[:utm_disk_size_mib] || state[:utm_blank_disk_id] || config[:disk_size_mib]
+          with_start_lock do
+            attachment_uuid = destroy_vm(state) || state[:utm_uuid]
+            disk_attachment(attachment_uuid).delete if UUID.match?(attachment_uuid.to_s)
+          end
+        else
+          destroy_vm(state)
         end
         release_box_source(state)
         %i[utm_uuid utm_name utm_ssh_forward_port utm_headless hostname port].each { |key| state.delete(key) }
@@ -295,20 +301,24 @@ module Kitchen
         unless size.nil? || (size.is_a?(Integer) && size.positive?)
           raise ActionFailed, "driver.disk_size_mib must be a positive integer in MiB"
         end
-        if require_attached && state[:utm_disk_attachment_started]
-          raise ActionFailed, "UTM disk attachment was interrupted. Run kitchen destroy before recreating it."
-        end
         if (state[:utm_name] || state[:utm_uuid]) && size != state[:utm_disk_size_mib]
           raise ActionFailed, "Run kitchen destroy before changing driver.disk_size_mib"
         end
-        if require_attached && size && !state[:utm_blank_disk_id]
-          raise ActionFailed, "Run kitchen create to attach the Kitchen disk before powering on the VM"
+        return unless require_attached && size
+
+        record = disk_attachment(state[:utm_uuid]).read if UUID.match?(state[:utm_uuid].to_s)
+        if record ? record[:drive_id].nil? : state[:utm_disk_attachment_started]
+          raise ActionFailed, INTERRUPTED_DISK_ATTACHMENT
         end
+        return if record && record[:size_mib] == size
+        return if !record && state[:utm_blank_disk_id]
+
+        raise ActionFailed, "Run kitchen create to attach the Kitchen disk before powering on the VM"
       end
 
       def prepare_blank_disk(state, uuid, status)
         size = config[:disk_size_mib]
-        return unless size && !state[:utm_blank_disk_id]
+        return unless size
 
         with_start_lock do
           saved = state_file.read
@@ -316,25 +326,44 @@ module Kitchen
             raise ActionFailed, "The saved UTM VM changed before attaching the Kitchen disk. Retry kitchen create."
           end
           validate_disk_size(saved, require_attached: false)
-          if saved[:utm_disk_attachment_started]
-            state[:utm_disk_attachment_started] = true
-            raise ActionFailed, "UTM disk attachment was interrupted. Run kitchen destroy before recreating it."
+          attachment = disk_attachment(uuid)
+          if (record = attachment.read)
+            raise ActionFailed, INTERRUPTED_DISK_ATTACHMENT unless record[:drive_id]
+            unless record[:size_mib] == size
+              raise ActionFailed, "Run kitchen destroy before changing driver.disk_size_mib"
+            end
           end
-          state.delete(:utm_disk_attachment_started)
-          if saved[:utm_blank_disk_id]
-            state[:utm_blank_disk_id] = saved[:utm_blank_disk_id]
-            return
+          if !record && saved[:utm_disk_attachment_started]
+            raise ActionFailed, INTERRUPTED_DISK_ATTACHMENT
           end
-          unless status == "stopped"
-            raise ActionFailed, "UTM VM #{uuid} must be stopped before attaching the Kitchen disk"
-          end
+          drive_id = record ? record[:drive_id] : saved[:utm_blank_disk_id]
+          unless drive_id
+            unless status == "stopped"
+              raise ActionFailed, "UTM VM #{uuid} must be stopped before attaching the Kitchen disk"
+            end
 
-          state[:utm_disk_attachment_started] = true
-          checkpoint(state)
-          state[:utm_blank_disk_id] = attach_blank_disk(uuid, size)
+            attachment.write(size, nil)
+            drive_id = attach_blank_disk(uuid, size)
+          end
+          attachment.write(size, drive_id) unless record
+          state[:utm_blank_disk_id] = drive_id
           state.delete(:utm_disk_attachment_started)
           checkpoint(state)
         end
+      end
+
+      def disk_attachment(uuid)
+        UtmDiskAttachment.new(config[:kitchen_root], uuid)
+      end
+
+      def destroy_vm(state)
+        vm = managed_vm(state)
+        return unless vm
+
+        uuid, status = vm
+        utmctl("stop", uuid, "--force", timeout: 120) unless status == "stopped"
+        utmctl("delete", uuid, timeout: 120)
+        uuid
       end
 
       def check_forward_port(port)
