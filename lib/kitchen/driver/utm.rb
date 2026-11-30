@@ -68,11 +68,7 @@ module Kitchen
         end
 
         id, vm_state = vm
-        live = case vm_state
-               when "started" then true
-               when "stopped", "paused", "starting", "stopping", "pausing", "resuming" then false
-               end
-        status_report(live, live.nil? ? "unknown" : vm_state, "UTM reports the VM as #{vm_state}", id)
+        status_report(vm_state == "started", vm_state, "UTM reports the VM as #{vm_state}", id)
       rescue ActionFailed => e
         status_report(nil, "unknown", e.message, uuid)
       end

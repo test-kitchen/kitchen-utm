@@ -3,7 +3,7 @@ require "kitchen/driver/utm"
 
 class UtmLiveStatusSpec < Minitest::Test
   UUID = "5ce3fefc-b68b-4f2e-a634-646295421d9a"
-  HEADER = "UUID                                 Status   Name\n"
+  OTHER_UUID = "035f7330-9087-4fe3-aa54-10829e589e25"
 
   class FakeUtm < Kitchen::Driver::Utm
     attr_accessor :inventory
@@ -16,7 +16,7 @@ class UtmLiveStatusSpec < Minitest::Test
 
     private
 
-    def utmctl(*arguments, timeout: 30)
+    def command(*arguments, timeout: 30)
       @queries << arguments
       raise inventory if inventory.is_a?(Exception)
 
@@ -36,23 +36,24 @@ class UtmLiveStatusSpec < Minitest::Test
   end
 
   def test_matches_the_renamed_running_vm_by_uuid
-    @driver.inventory = "#{HEADER}#{UUID.upcase} started  renamed VM"
+    @driver.inventory = JSON.generate([[OTHER_UUID, "stopped", "another\nVM"], [UUID.upcase, "started", "renamed\nVM"]])
     report = @driver.status(@state)
     assert_equal [true, "started", "driver", UUID.upcase], report.values_at(:live, :state, :source, :resource_id)
     assert_instance_of Time, Time.iso8601(report.fetch(:checked_at))
-    assert_equal [["list"]], @driver.queries
+    assert_equal [["/usr/bin/osascript", "-e", Kitchen::Driver::UtmControl::INVENTORY_SCRIPT]], @driver.queries
   end
 
   def test_reports_a_stopped_vm_and_definitive_absence
-    @driver.inventory = "#{HEADER}#{UUID} stopped  original"
+    @driver.inventory = JSON.generate([[UUID, "stopped", "original"]])
     assert_equal [false, "stopped"], @driver.status(@state).values_at(:live, :state)
 
-    @driver.inventory = HEADER
+    @driver.inventory = "[]"
     assert_equal [false, "not_created", UUID], @driver.status(@state).values_at(:live, :state, :resource_id)
   end
 
   def test_failed_or_invalid_inventory_is_unknown
-    ["", "#{HEADER}invalid row", "#{HEADER}#{UUID} unavailable  original",
+    ["", "{}", JSON.generate([[OTHER_UUID, "unavailable", "unrelated"]]),
+     JSON.generate([[OTHER_UUID, "started", "one"], [OTHER_UUID.upcase, "stopped", "duplicate"]]),
      Kitchen::ActionFailed.new("UTM unavailable")].each do |inventory|
       @driver.inventory = inventory
       assert_equal [nil, "unknown", UUID], @driver.status(@state).values_at(:live, :state, :resource_id)

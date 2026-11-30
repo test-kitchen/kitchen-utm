@@ -1,9 +1,25 @@
+require "json"
 require "mixlib/shellout"
 
 module Kitchen
   module Driver
     module UtmControl
       UUID = /\A[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\z/i
+      VM_STATES = %w[stopped starting started pausing paused resuming stopping].freeze
+      INVENTORY_SCRIPT = <<~APPLESCRIPT.freeze
+        use framework "Foundation"
+        use scripting additions
+
+        set rows to {}
+        tell application id "com.utmapp.UTM"
+          repeat with vm in virtual machines
+            set end of rows to {id of vm, status of vm as text, name of vm}
+          end repeat
+        end tell
+        set jsonData to current application's NSJSONSerialization's dataWithJSONObject:rows options:0 |error|:(missing value)
+        if jsonData is missing value then error "Could not encode UTM VM inventory"
+        return (current application's NSString's alloc()'s initWithData:jsonData encoding:(current application's NSUTF8StringEncoding)) as text
+      APPLESCRIPT
 
       private
 
@@ -21,19 +37,24 @@ module Kitchen
       end
 
       def registered_vms
-        lines = utmctl("list").lines
-        unless lines.shift.to_s.strip.match?(/\AUUID\s+Status\s+Name\z/)
-          raise ActionFailed, "UTM returned an invalid VM inventory header"
+        rows = JSON.parse(command("/usr/bin/osascript", "-e", INVENTORY_SCRIPT))
+        unless rows.is_a?(Array) && rows.all? { |row| valid_inventory_row?(row) }
+          raise ActionFailed, "UTM returned an invalid VM inventory"
         end
 
-        lines.reject { |line| line.strip.empty? }.map do |line|
-          uuid, status, name = line.strip.split(/\s+/, 3)
-          unless UUID.match?(uuid.to_s) && status && name
-            raise ActionFailed, "UTM returned an invalid VM inventory entry"
-          end
+        ids = rows.map { |uuid, _status, _name| uuid.downcase }
+        raise ActionFailed, "UTM returned duplicate VM IDs" unless ids.uniq.size == ids.size
 
-          [uuid, status.downcase, name]
-        end
+        rows
+      rescue JSON::ParserError
+        raise ActionFailed, "UTM returned an invalid VM inventory"
+      end
+
+      def valid_inventory_row?(row)
+        return false unless row.is_a?(Array) && row.size == 3 && row.all?(String)
+
+        uuid, status, = row
+        UUID.match?(uuid) && VM_STATES.include?(status)
       end
 
       def import_vm(bundle)
