@@ -73,6 +73,8 @@ The driver exposes `suspend(state)` and `resume(state)` for a Kitchen instance w
 
 `reload(state)` halts the existing VM, applies the configured CPU and memory overrides, restarts the same VM and refreshes its SSH endpoint. Omitted settings retain the stopped VM's current values. A caller persisting Kitchen state should save the updated endpoint after a successful reload.
 
+`reboot(state)` reboots a running systemd Linux guest over its existing SSH endpoint, then checks that the guest has a new boot ID. It requires the SSH account to be able to run `systemd-run` with passwordless sudo. Use `driver.reboot_timeout` to change the 180-second deadline for scheduling the reboot and reconnecting.
+
 ## Release status
 
 The first public release is pending shared remote-box support in a released version of Test Kitchen. A locally built gem is a development artifact.

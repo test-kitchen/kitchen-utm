@@ -1,9 +1,11 @@
 require "ipaddr"
 require "securerandom"
 require "socket"
+require "timeout"
 require "kitchen"
 require "kitchen/box/source"
 require "kitchen/state_file"
+require "net/ssh"
 require_relative "utm/control"
 require_relative "utm/box_preparation"
 
@@ -24,6 +26,7 @@ module Kitchen
       default_config :memory
       default_config :ip_timeout, 180
       default_config :graceful_halt_timeout, 60
+      default_config :reboot_timeout, 180
 
       def create(state)
         validate_sizing
@@ -116,7 +119,54 @@ module Kitchen
         configure_endpoint(state, uuid, forward_port, discovery_timeout)
       end
 
+      def reboot(state)
+        timeout = Float(config[:reboot_timeout], exception: false)
+        unless timeout&.finite? && timeout.positive?
+          raise ActionFailed, "driver.reboot_timeout must be a positive, finite number of seconds"
+        end
+
+        uuid, status = require_managed_power_vm(state)
+        unless status == "started" && state[:hostname]
+          raise ActionFailed, "UTM VM #{uuid} must be running with a recorded SSH endpoint before reboot"
+        end
+
+        marker = "/var/tmp/kitchen-utm-reboot-#{SecureRandom.uuid}"
+        boot_id = "/proc/sys/kernel/random/boot_id"
+        submit = "set -C; umask 077; cat #{boot_id} > #{marker} && " \
+          "(sudo -n systemd-run --on-active=3s /usr/bin/systemctl reboot || { rm -- #{marker}; exit 1; })"
+        verify = "test -s #{marker} && current_boot=$(cat #{boot_id}) && previous_boot=$(cat #{marker}) && " \
+          "test -n \"$current_boot\" && test \"$current_boot\" != \"$previous_boot\" && rm -- #{marker}"
+
+        Timeout.timeout(timeout) do
+          execute_guest_command(state, submit)
+          wait_for_reboot(state, verify)
+        end
+      rescue Timeout::Error
+        raise ActionFailed, "UTM VM #{uuid} did not confirm a new guest boot within #{timeout} seconds"
+      rescue Kitchen::Transport::TransportFailed, Net::SSH::Exception, IOError, SystemCallError => e
+        raise ActionFailed, "Could not request a reboot of UTM VM #{uuid}: #{e.message}"
+      end
+
       private
+
+      def execute_guest_command(state, command)
+        transport = instance.transport
+        transport.connection(state).execute(command)
+      ensure
+        transport&.cleanup!
+      end
+
+      def wait_for_reboot(state, command)
+        loop do
+          sleep 2
+          begin
+            execute_guest_command(state, command)
+            return
+          rescue Kitchen::Transport::TransportFailed, Net::SSH::Exception, IOError, SystemCallError
+            # SSH may disconnect before the guest has booted.
+          end
+        end
+      end
 
       def configure_endpoint(state, uuid, forward_port, discovery_timeout)
         state[:hostname] = forward_port ? "127.0.0.1" : config[:ssh_host] || wait_for_ip(uuid, discovery_timeout)
