@@ -1,0 +1,77 @@
+---
+name: release-please
+
+"on":
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: gem-release
+
+jobs:
+  release-please:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      packages: write
+      pull-requests: write
+    steps:
+      - name: Checkout main
+        uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+
+      - name: Set up Ruby
+        uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: '3.4'
+
+      - name: Check for published Test Kitchen remote-box support
+        id: core
+        run: |
+          gem install test-kitchen --no-document
+          ruby <<'RUBY'
+          spec = Gem::Specification.load("kitchen-utm.gemspec")
+          dependency = spec.runtime_dependencies.find do |entry|
+            entry.name == "test-kitchen"
+          end
+          gem "test-kitchen", dependency.requirement
+          require "kitchen"
+          require "kitchen/box/catalog"
+          if Kitchen::Box::Catalog.method_defined?(:copy_archive)
+            File.write(ENV.fetch("GITHUB_OUTPUT"), "ready=true\n", mode: "a")
+          else
+            puts "::notice::Waiting for Test Kitchen remote-box support."
+          end
+          RUBY
+
+      - uses: googleapis/release-please-action@v5
+        id: release
+        if: steps.core.outputs.ready == 'true'
+        with:
+          token: ${{ secrets.PORTER_GITHUB_TOKEN }}
+
+      - name: Checkout release
+        uses: actions/checkout@v5
+        if: steps.release.outputs.release_created == 'true'
+        with:
+          ref: ${{ steps.release.outputs.tag_name }}
+          persist-credentials: false
+
+      - name: Build and publish to GitHub Packages
+        uses: actionshub/publish-gem-to-github@main
+        if: steps.release.outputs.release_created == 'true'
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
+          owner: ${{ github.repository_owner }}
+
+      - name: Build and publish to RubyGems
+        uses: actionshub/publish-gem-to-rubygems@main
+        if: steps.release.outputs.release_created == 'true'
+        with:
+          token: ${{ secrets.RUBYGEMS_API_KEY }}
