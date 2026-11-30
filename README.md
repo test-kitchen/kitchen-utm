@@ -64,6 +64,16 @@ size. Test Kitchen handles the download and cache, and UTM imports the archive.
 
 Shut down a VM you prepared as a template. Keep its boot disks inside the UTM bundle. The export copies guest data and settings, including credentials, machine IDs, SSH host keys, forwards and shared paths. Review those before sharing the box or running multiple copies.
 
+With a Test Kitchen build that includes shared box publication, run
+`kitchen package INSTANCE` for a stopped, Kitchen-managed QEMU VM. The driver
+reads the guest architecture from UTM and writes `INSTANCE.box` in the Kitchen
+project with private permissions. An existing output is preserved. For copies
+that run concurrently, prepare the template without fixed host port forwards
+or configure each import to use host-only networking.
+
+For older Test Kitchen versions or a VM managed directly in UTM, use the manual
+recipe below.
+
 Set `VM_UUID` to the stopped VM's ID from `/Applications/UTM.app/Contents/MacOS/utmctl list`. This example uses an arm64 box. Set `BOX_ARCH=amd64` for an Intel box.
 
 ```sh
