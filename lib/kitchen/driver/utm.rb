@@ -23,6 +23,7 @@ module Kitchen
       default_config :cpus
       default_config :memory
       default_config :ip_timeout, 180
+      default_config :graceful_halt_timeout, 60
 
       def create(state)
         validate_sizing
@@ -75,19 +76,44 @@ module Kitchen
         change_suspend_state(state, "start", from: "paused", to: "started")
       end
 
+      def halt(state)
+        timeout = Float(config[:graceful_halt_timeout], exception: false)
+        unless timeout&.finite? && timeout.positive?
+          raise ActionFailed, "driver.graceful_halt_timeout must be a positive, finite number of seconds"
+        end
+
+        uuid, deadline = with_start_lock do
+          id, status = require_managed_power_vm(state)
+          return if status == "stopped"
+          unless %w[started stopping].include?(status)
+            raise ActionFailed, "UTM VM #{id} is #{status}; halt requires a running or stopping VM"
+          end
+
+          deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + timeout
+          utmctl("stop", id, "--request", timeout: timeout) if status == "started"
+          [id, deadline]
+        end
+
+        wait_for_halt(uuid, deadline, timeout)
+      end
+
       private
 
-      def change_suspend_state(state, command, from:, to:)
+      def require_managed_power_vm(state)
         id = state[:utm_uuid]
         unless UtmControl::UUID.match?(id.to_s)
           raise ActionFailed, "No managed UTM VM UUID is recorded for this instance"
         end
 
-        with_start_lock do
-          vm = managed_vm(utm_uuid: id)
-          raise ActionFailed, "UTM has no matching managed VM for #{id}" unless vm
+        vm = managed_vm(utm_uuid: id)
+        raise ActionFailed, "UTM has no matching managed VM for #{id}" unless vm
 
-          uuid, status = vm
+        vm
+      end
+
+      def change_suspend_state(state, command, from:, to:)
+        with_start_lock do
+          uuid, status = require_managed_power_vm(state)
           return if status == to
 
           unless status == from
@@ -97,6 +123,17 @@ module Kitchen
           utmctl(command, uuid, timeout: 120)
           nil
         end
+      end
+
+      def wait_for_halt(uuid, deadline, timeout)
+        while (remaining = deadline - Process.clock_gettime(Process::CLOCK_MONOTONIC)) > 0
+          return if utmctl("status", uuid, timeout: [remaining, 5].min).downcase == "stopped"
+
+          remaining = deadline - Process.clock_gettime(Process::CLOCK_MONOTONIC)
+          sleep [remaining, 1].min if remaining.positive?
+        end
+
+        raise ActionFailed, "UTM VM #{uuid} did not shut down within #{timeout} seconds. Check the guest before retrying."
       end
 
       def validate_sizing
