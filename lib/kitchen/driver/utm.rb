@@ -148,6 +148,36 @@ module Kitchen
         wait_for_halt(uuid, deadline, timeout)
       end
 
+      def resize_disk(state, size_mib)
+        unless valid_disk_size?(size_mib)
+          raise ActionFailed, "The disk size must be an integer from 1 to #{MAX_DISK_SIZE_MIB} MiB"
+        end
+
+        with_start_lock do
+          uuid, status = require_managed_power_vm(state)
+          raise ActionFailed, "Shut down the UTM VM before resizing its Kitchen disk" unless status == "stopped"
+
+          record = disk_attachment(uuid).read
+          unless record && record[:drive_id]
+            raise ActionFailed, "No verified Kitchen disk attachment is recorded for UTM VM #{uuid}"
+          end
+          if size_mib < record[:size_mib]
+            raise ActionFailed, "Cannot shrink the Kitchen disk"
+          end
+          unless record[:image_identity]
+            raise ActionFailed, "The original Kitchen disk image identity is unavailable. Recreate the VM before resizing."
+          end
+
+          drive_id = record.fetch(:drive_id)
+          image = disk_image_path(uuid, drive_id)
+          unless disk_image_identity(image) == record[:image_identity]
+            raise ActionFailed, "The recorded Kitchen disk image was replaced"
+          end
+          resize_blank_disk(uuid, drive_id, image, size_mib)
+          nil
+        end
+      end
+
       def reload(state)
         validate_sizing
         validate_headless(state)
@@ -418,6 +448,7 @@ module Kitchen
             raise ActionFailed, INTERRUPTED_DISK_ATTACHMENT
           end
           drive_id = record ? record[:drive_id] : saved[:utm_blank_disk_id]
+          image_identity = nil
           unless drive_id
             unless status == "stopped"
               raise ActionFailed, "UTM VM #{uuid} must be stopped before attaching the Kitchen disk"
@@ -425,8 +456,9 @@ module Kitchen
 
             attachment.write(size, nil)
             drive_id = attach_blank_disk(uuid, size)
+            image_identity = disk_image_identity(disk_image_path(uuid, drive_id))
           end
-          attachment.write(size, drive_id) unless record
+          attachment.write(size, drive_id, image_identity: image_identity) unless record
           state[:utm_blank_disk_id] = drive_id
           state.delete(:utm_disk_attachment_started)
           checkpoint(state)

@@ -66,7 +66,7 @@ class UtmSpec < Minitest::Test
   end
 
   class DiskProbe < FakeUtm
-    attr_accessor :fail_attachment
+    attr_accessor :fail_attachment, :attachment_identity
 
     private
 
@@ -80,6 +80,18 @@ class UtmSpec < Minitest::Test
       raise Kitchen::ActionFailed, "simulated attachment failure" if fail_attachment
 
       "test-drive"
+    end
+
+    def disk_image_path(_uuid, drive_id)
+      File.join(config[:kitchen_root], "#{drive_id}.qcow2")
+    end
+
+    def disk_image_identity(_image)
+      attachment_identity || [1, 2, 3, 4]
+    end
+
+    def resize_blank_disk(uuid, drive_id, _image, size)
+      @events << [:resize_blank_disk, uuid, drive_id, size]
     end
   end
 
@@ -416,6 +428,45 @@ class UtmSpec < Minitest::Test
       assert_equal 1, driver.events.count { |event| event.first == :attach_blank_disk }
       refute driver.events.any? { |event| event.first == "start" }
     end
+  end
+
+  def test_resize_targets_the_recorded_drive_of_a_stopped_vm
+    Dir.mktmpdir do |root|
+      driver = DiskProbe.new(kitchen_root: root, disk_size_mib: 48, ssh_host: "127.0.0.1")
+      driver.create(@state)
+      uuid = @state.fetch(:utm_uuid)
+      driver.resize_disk(@state, 64)
+      assert_equal [:resize_blank_disk, uuid, "test-drive", 64], driver.events.last
+      assert_equal 48, @state[:utm_disk_size_mib]
+
+      error = assert_raises(Kitchen::ActionFailed) { driver.resize_disk(@state, 32) }
+      assert_match(/Cannot shrink/, error.message)
+      driver.attachment_identity = [1, 3, 3, 4]
+      error = assert_raises(Kitchen::ActionFailed) { driver.resize_disk(@state, 80) }
+      assert_match(/disk image was replaced/, error.message)
+      driver.vms = [[uuid, "started", "managed"]]
+      error = assert_raises(Kitchen::ActionFailed) { driver.resize_disk(@state, 80) }
+      assert_match(/Shut down the UTM VM/, error.message)
+      assert_equal 1, driver.events.count { |event| event.first == :resize_blank_disk }
+    end
+  end
+
+  def test_resize_requires_a_completed_owned_attachment
+    Dir.mktmpdir do |root|
+      driver = DiskProbe.new(kitchen_root: root, ssh_host: "127.0.0.1")
+      driver.create(@state)
+      error = assert_raises(Kitchen::ActionFailed) { driver.resize_disk(@state, 64) }
+      assert_match(/No verified Kitchen disk attachment/, error.message)
+      refute driver.events.any? { |event| event.first == :resize_blank_disk }
+    end
+  end
+
+  def test_rejects_sizes_that_would_overflow_utm_byte_conversion
+    size = 2**43
+    driver = DiskProbe.new(disk_size_mib: size, ssh_host: "127.0.0.1")
+    assert_raises(Kitchen::ActionFailed) { driver.create(@state) }
+    assert_raises(Kitchen::ActionFailed) { driver.resize_disk(@state, size) }
+    assert_empty driver.events
   end
 
   def test_rejects_changed_headless_mode_before_powering_on_existing_vm

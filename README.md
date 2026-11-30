@@ -103,7 +103,11 @@ Destroy and recreate the VM to change the share configuration. Destroy preserves
 
 Set `driver.disk_size_mib` to attach one unformatted VirtIO disk to a QEMU VM before its first boot. Use a positive integer in MiB. A stopped VM gets a disk created by UTM inside its own bundle. The box's existing drives stay attached. Kitchen destroys the test disk with the VM.
 
-Destroy and recreate to add the disk to an existing instance or change its size. If Kitchen reports an interrupted attachment, destroy the instance before retrying.
+Destroy and recreate to change the configured initial size or add a test disk to an existing VM. If Kitchen reports an interrupted attachment, destroy the instance before retrying.
+
+To grow an attached test disk, stop the VM and call `instance.driver.resize_disk(state, size_mib)` with the new total size and the instance's Kitchen state. Keep `driver.disk_size_mib` at its original create-time value. UTM grows the owned QCOW2 image and rejects shrinking. Partition and filesystem growth are guest provisioning tasks.
+
+Kitchen checks the UTM drive ID and the file identity recorded at attachment. A VM with an older attachment record or a replaced image must be recreated before disk growth.
 
 ### Headless QEMU guests
 
