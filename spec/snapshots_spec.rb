@@ -104,4 +104,13 @@ class UtmSnapshotsSpec < Minitest::Test
 
     assert_match(/Invalid UTM snapshot inventory/, assert_raises(Kitchen::ActionFailed) { @driver.list_snapshots }.message)
   end
+
+  def test_preserves_native_diagnostic_for_unicode_snapshot_arguments
+    driver = Kitchen::Driver::Utm.new
+    error = assert_raises(Kitchen::ActionFailed) do
+      driver.send(:command, "/bin/sh", "-c", "printf 'UTM isn’t ready\\377' >&2; exit 1", "probe", @name)
+    end
+    assert error.message.valid_encoding?
+    assert_includes error.message, "UTM isn’t ready"
+  end
 end
