@@ -2,6 +2,7 @@ require "json"
 require "rbconfig"
 require "rexml/document"
 require "securerandom"
+require "socket"
 require "tmpdir"
 require "kitchen/box/local_archive"
 require "kitchen/errors"
@@ -122,11 +123,20 @@ module Kitchen
 
         forwards = plist_value(adapter, "PortForward")
         forwards&.elements&.to_a("dict")&.any? do |rule|
-          address = plist_value(rule, "HostAddress")&.text.to_s
           plist_value(rule, "Protocol")&.text == "TCP" &&
             plist_value(rule, "HostPort")&.text == port.to_s &&
-            (address.empty? || %w[0.0.0.0 127.0.0.1].include?(address))
+            overlaps_loopback?(plist_value(rule, "HostAddress")&.text.to_s.strip)
         end
+      end
+
+      def overlaps_loopback?(address)
+        return true if address.empty?
+
+        # QEMU's IPv4 forwarding parser accepts legacy numeric forms such as 127.1.
+        numeric = Addrinfo.getaddrinfo(address, nil, :INET, :STREAM, 0, Socket::AI_NUMERICHOST).first&.ip_address
+        %w[0.0.0.0 127.0.0.1].include?(numeric)
+      rescue SocketError
+        false
       end
 
       def plist_value(dictionary, name)
