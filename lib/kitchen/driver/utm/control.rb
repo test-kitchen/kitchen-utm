@@ -21,9 +21,18 @@ module Kitchen
       end
 
       def registered_vms
-        utmctl("list").lines.filter_map do |line|
+        lines = utmctl("list").lines
+        unless lines.shift.to_s.strip.match?(/\AUUID\s+Status\s+Name\z/)
+          raise ActionFailed, "UTM returned an invalid VM inventory header"
+        end
+
+        lines.reject { |line| line.strip.empty? }.map do |line|
           uuid, status, name = line.strip.split(/\s+/, 3)
-          [uuid, status.downcase, name] if UUID.match?(uuid.to_s) && status && name
+          unless UUID.match?(uuid.to_s) && status && name
+            raise ActionFailed, "UTM returned an invalid VM inventory entry"
+          end
+
+          [uuid, status.downcase, name]
         end
       end
 
