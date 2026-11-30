@@ -9,12 +9,14 @@ require "kitchen/state_file"
 require "net/ssh"
 require_relative "utm/control"
 require_relative "utm/box_preparation"
+require_relative "utm/snapshots"
 
 module Kitchen
   module Driver
     class Utm < Base
       include Box::Source
       include UtmControl
+      include UtmSnapshots
 
       default_config :utmctl, "/Applications/UTM.app/Contents/MacOS/utmctl"
       default_config :box

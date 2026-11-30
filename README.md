@@ -75,6 +75,20 @@ The driver exposes `suspend(state)` and `resume(state)` for a Kitchen instance w
 
 `reboot(state)` resolves the SSH endpoint for a running systemd Linux guest before requesting reboot, then reconnects and checks for a new boot ID. It requires the SSH account to be able to run `systemd-run` with passwordless sudo. Use `driver.reboot_timeout` to change the 180-second deadline for scheduling the reboot and reconnecting. The caller can persist the refreshed SSH endpoint after success.
 
+### Driver snapshot interface
+
+For an existing Kitchen instance, call `instance.driver.save_snapshot(name)`,
+`list_snapshots`, `restore_snapshot(id)` or `delete_snapshot(id)`. Save and list
+return snapshot records with an ID, display name, running state flag and missing
+data flag. Restore and delete take the snapshot ID from those records.
+
+Snapshot operations use UTM's AppleScript interface. See the
+[UTM snapshot requirements](https://docs.getutm.app/advanced/snapshots/) for
+supported backends and guest disk types. Shut down the VM before restoring and
+wait for any other Kitchen action on the same instance to finish.
+Restore clears Kitchen's recorded action and SSH endpoint. Run `kitchen create`
+on the same instance to start it again and resolve its endpoint.
+
 ## Release status
 
 The first public release is pending shared remote-box support in a released version of Test Kitchen. A locally built gem is a development artifact.
