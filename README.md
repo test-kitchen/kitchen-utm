@@ -33,6 +33,19 @@ Run `kitchen create`, `kitchen login` and `kitchen destroy`. Use `kitchen conver
 
 For a retained manifest, set `driver.box_manifest` and replace the local path with a map containing the exact box `name` and `version`. Kitchen selects and verifies the native UTM archive using its shared box cache.
 
+### Driver snapshot interface
+
+For an existing Kitchen instance, call `instance.driver.save_snapshot(name)`,
+`list_snapshots`, `restore_snapshot(id)` or `delete_snapshot(id)`. Save and list
+return snapshot records with an ID, display name, running state flag and missing
+data flag. Restore and delete take the snapshot ID from those records.
+
+Snapshot operations use UTM's AppleScript interface. See the
+[UTM snapshot requirements](https://docs.getutm.app/advanced/snapshots/) for
+supported backends and guest disk types. Shut down the VM before restoring.
+Restore clears Kitchen's recorded action and SSH endpoint. Run `kitchen create`
+on the same instance to start it again and resolve its endpoint.
+
 ## Release status
 
 The first public release is pending shared remote-box support in a released version of Test Kitchen. A locally built gem is a development artifact.
