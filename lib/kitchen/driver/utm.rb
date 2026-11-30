@@ -126,14 +126,20 @@ module Kitchen
       end
 
       def wait_for_halt(uuid, deadline, timeout)
+        last_error = nil
         while (remaining = deadline - Process.clock_gettime(Process::CLOCK_MONOTONIC)) > 0
-          return if utmctl("status", uuid, timeout: [remaining, 5].min).downcase == "stopped"
+          begin
+            return if utmctl("status", uuid, timeout: [remaining, 5].min).downcase == "stopped"
+          rescue ActionFailed => e
+            last_error = e.message
+          end
 
           remaining = deadline - Process.clock_gettime(Process::CLOCK_MONOTONIC)
           sleep [remaining, 1].min if remaining.positive?
         end
 
-        raise ActionFailed, "UTM VM #{uuid} did not shut down within #{timeout} seconds. Check the guest before retrying."
+        message = "UTM VM #{uuid} did not shut down within #{timeout} seconds. Check the guest before retrying."
+        raise ActionFailed, [message, last_error].compact.join(" ")
       end
 
       def validate_sizing
