@@ -95,6 +95,25 @@ class UtmSpec < Minitest::Test
     end
   end
 
+  class HaltProbe < FakeUtm
+    attr_accessor :reported_state, :status_error
+
+    private
+
+    def utmctl(*args, timeout:)
+      super
+      return unless args.first == "status"
+
+      if status_error
+        error = status_error
+        self.status_error = nil
+        raise Kitchen::ActionFailed, error
+      end
+
+      reported_state
+    end
+  end
+
   def setup
     @driver = FakeUtm.new
     @state = {}
@@ -189,6 +208,45 @@ class UtmSpec < Minitest::Test
     assert_raises(Kitchen::ActionFailed) { @driver.resume(utm_name: "original") }
     assert_raises(Kitchen::ActionFailed) { @driver.resume(utm_uuid: uuid) }
     assert_empty @driver.events
+  end
+
+  def test_halt_requests_shutdown_and_confirms_the_existing_vm_stopped
+    uuid = "ab2900f1-9f65-4091-83ac-f86601e01773"
+    driver = HaltProbe.new(graceful_halt_timeout: 1)
+    driver.vms = [[uuid, "started", "renamed VM"]]
+    driver.reported_state = "stopped"
+    state = { utm_uuid: uuid, last_action: "verify" }.freeze
+
+    assert_nil driver.halt(state)
+    assert_equal [["stop", uuid, "--request"], ["status", uuid]], driver.events
+
+    driver.vms.first[1] = "stopped"
+    assert_nil driver.halt(state)
+    assert_equal 2, driver.events.size
+  end
+
+  def test_halt_times_out_without_forcing_a_guest_that_ignores_the_request
+    uuid = "ab2900f1-9f65-4091-83ac-f86601e01773"
+    driver = HaltProbe.new(graceful_halt_timeout: 0.1)
+    driver.vms = [[uuid, "started", "original"]]
+    driver.reported_state = "started"
+    driver.status_error = "temporary backend error"
+
+    error = assert_raises(Kitchen::ActionFailed) { driver.halt(utm_uuid: uuid) }
+    assert_match(/did not shut down within 0.1 seconds/, error.message)
+    assert_match(/temporary backend error/, error.message)
+    assert_equal [["stop", uuid, "--request"]], driver.events.select { |event| event.first == "stop" }
+  end
+
+  def test_halt_can_recover_from_a_failed_status_query
+    uuid = "ab2900f1-9f65-4091-83ac-f86601e01773"
+    driver = HaltProbe.new(graceful_halt_timeout: 3)
+    driver.vms = [[uuid, "stopping", "original"]]
+    driver.status_error = "temporary backend error"
+    driver.reported_state = "stopped"
+
+    assert_nil driver.halt(utm_uuid: uuid)
+    assert_equal [["status", uuid], ["status", uuid]], driver.events
   end
 
   def test_uses_first_reachable_reported_ipv4_and_transport_port
