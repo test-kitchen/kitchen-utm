@@ -198,4 +198,6 @@ on the same instance to start it again and resolve its endpoint.
 
 ## Release status
 
-The first public release is pending shared remote-box support in a released version of Test Kitchen. A locally built gem is a development artifact.
+The first public release requires a published Test Kitchen with shared
+remote-box support and a gemspec that requires that version or newer. A locally
+built gem is a development artifact.
