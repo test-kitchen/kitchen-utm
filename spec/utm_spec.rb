@@ -1,4 +1,5 @@
 require "minitest/autorun"
+require "tmpdir"
 require "kitchen/driver/utm"
 
 class UtmSpec < Minitest::Test
@@ -39,6 +40,27 @@ class UtmSpec < Minitest::Test
 
     def check_forward_port(port)
       @events << [:check_forward_port, port]
+    end
+  end
+
+  class StartLockProbe < FakeUtm
+    attr_accessor :lock_path, :fail_start
+    attr_reader :lock_held_at_start
+
+    private
+
+    def start_lock_path
+      lock_path
+    end
+
+    def utmctl(*args, timeout:)
+      if args.first == "start"
+        File.open(lock_path, File::RDWR) do |observer|
+          @lock_held_at_start = !observer.flock(File::LOCK_EX | File::LOCK_NB)
+        end
+        raise Kitchen::ActionFailed, "simulated UTM start failure" if fail_start
+      end
+      super
     end
   end
 
@@ -92,6 +114,24 @@ class UtmSpec < Minitest::Test
       assert_match(/driver\.#{invalid_config.keys.first} must be a positive integer/, error.message)
       assert_empty driver.events
       assert_empty @state
+    end
+  end
+
+  def test_start_holds_shared_lock_and_failure_releases_it
+    Dir.mktmpdir do |directory|
+      driver = StartLockProbe.new
+      driver.lock_path = File.join(directory, "shared-start.lock")
+      driver.fail_start = true
+      assert_raises(Kitchen::ActionFailed) { driver.create(@state) }
+      assert driver.lock_held_at_start
+      File.open(driver.lock_path, File::RDWR) do |observer|
+        assert observer.flock(File::LOCK_EX | File::LOCK_NB)
+      end
+
+      driver.fail_start = false
+      driver.create(@state)
+      assert driver.lock_held_at_start
+      assert_equal "127.0.0.1", @state[:hostname]
     end
   end
 end
