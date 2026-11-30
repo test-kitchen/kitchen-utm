@@ -162,6 +162,47 @@ module Kitchen
         id
       end
 
+      def resize_blank_disk(uuid, drive_id, size_mib)
+        script = <<~APPLESCRIPT
+          on run argv
+            set vmID to item 1 of argv
+            set diskID to item 2 of argv
+            set diskSize to item 3 of argv as integer
+            set appPath to item 4 of argv
+            if appPath is "" then set appPath to POSIX path of (path to application id "com.utmapp.UTM")
+            using terms from application id "com.utmapp.UTM"
+              tell application appPath
+                launch
+                set targetVM to virtual machine id vmID
+                if backend of targetVM is not qemu then error "Disk growth requires a QEMU VM"
+                if status of targetVM is not stopped then error "Shut down the UTM VM before resizing its Kitchen disk"
+                set vmConfig to get configuration of targetVM
+                set existingDrives to get drives of vmConfig
+                set bundlePath to POSIX path of (file of targetVM)
+                if bundlePath does not end with "/" then set bundlePath to bundlePath & "/"
+                set expectedImage to bundlePath & "Data/" & diskID & ".qcow2"
+                set driveRecords to {}
+                set matchedDrives to 0
+                repeat with existingDrive in existingDrives
+                  set existingID to id of existingDrive
+                  if existingID is diskID then
+                    if removable of existingDrive then error "The recorded Kitchen disk became removable"
+                    if POSIX path of (source of existingDrive) is not expectedImage then error "The recorded Kitchen disk image was replaced"
+                    set end of driveRecords to {id:existingID, guest size:diskSize}
+                    set matchedDrives to matchedDrives + 1
+                  else
+                    set end of driveRecords to {id:existingID}
+                  end if
+                end repeat
+                if matchedDrives is not 1 then error "Could not verify the recorded Kitchen disk in UTM"
+                update configuration of targetVM with {drives:driveRecords}
+              end tell
+            end using terms from
+          end run
+        APPLESCRIPT
+        command("/usr/bin/osascript", "-e", script, uuid, drive_id, size_mib.to_s, utm_app_path, timeout: 120)
+      end
+
       def utm_app_path
         tool = config[:utmctl]
         resolved = File.realpath(tool)

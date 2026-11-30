@@ -127,6 +127,28 @@ module Kitchen
         wait_for_halt(uuid, deadline, timeout)
       end
 
+      def resize_disk(state, size_mib)
+        unless size_mib.is_a?(Integer) && size_mib.positive?
+          raise ActionFailed, "The disk size must be a positive integer in MiB"
+        end
+
+        with_start_lock do
+          uuid, status = require_managed_power_vm(state)
+          raise ActionFailed, "Shut down the UTM VM before resizing its Kitchen disk" unless status == "stopped"
+
+          record = disk_attachment(uuid).read
+          unless record && record[:drive_id]
+            raise ActionFailed, "No verified Kitchen disk attachment is recorded for UTM VM #{uuid}"
+          end
+          if size_mib < record[:size_mib]
+            raise ActionFailed, "Cannot shrink the Kitchen disk"
+          end
+
+          resize_blank_disk(uuid, record.fetch(:drive_id), size_mib)
+          nil
+        end
+      end
+
       def reload(state)
         validate_sizing
         validate_headless(state)
