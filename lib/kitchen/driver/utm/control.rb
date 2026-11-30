@@ -1,3 +1,4 @@
+require "etc"
 require "json"
 require "mixlib/shellout"
 
@@ -28,6 +29,23 @@ module Kitchen
       APPLESCRIPT
 
       private
+
+      def with_start_lock
+        flags = File::RDWR | File::CREAT | File::NOFOLLOW
+        File.open(start_lock_path, flags, 0o600) do |lock|
+          unless lock.flock(File::LOCK_EX)
+            raise ActionFailed, "Could not acquire the UTM startup lock"
+          end
+
+          yield
+        end
+      rescue SystemCallError => e
+        raise ActionFailed, "Could not use the UTM startup lock: #{e.message}"
+      end
+
+      def start_lock_path
+        File.join(Etc.systmpdir, "kitchen-utm-start-#{Process.uid}.lock")
+      end
 
       def command(*arguments, timeout: 30)
         process = Mixlib::ShellOut.new(*arguments, timeout: timeout)
@@ -91,6 +109,54 @@ module Kitchen
         resolved[%r{\A(.+\.app)/Contents/MacOS/[^/]+\z}, 1].to_s
       rescue SystemCallError, ArgumentError => e
         raise ActionFailed, "Could not resolve the configured utmctl path: #{e.message}"
+      end
+
+      def update_vm_sizing(uuid, cpus:, memory:)
+        return unless cpus || memory
+
+        script = <<~APPLESCRIPT
+          on run argv
+            set vmID to item 1 of argv
+            set cpuOverride to item 2 of argv
+            set memoryOverride to item 3 of argv
+            set appPath to item 4 of argv
+            if appPath is "" then set appPath to POSIX path of (path to application id "com.utmapp.UTM")
+            using terms from application id "com.utmapp.UTM"
+              tell application appPath
+                set targetVM to virtual machine id vmID
+                if cpuOverride is "" then
+                  set overrides to {memory:(memoryOverride as integer)}
+                else if memoryOverride is "" then
+                  set overrides to {cpu cores:(cpuOverride as integer)}
+                else
+                  set overrides to {cpu cores:(cpuOverride as integer), memory:(memoryOverride as integer)}
+                end if
+                update configuration of targetVM with overrides
+              end tell
+            end using terms from
+          end run
+        APPLESCRIPT
+        command("/usr/bin/osascript", "-e", script, uuid, cpus.to_s, memory.to_s, utm_app_path)
+      end
+
+      def managed_guest_boot_id(uuid)
+        script = <<~APPLESCRIPT
+          on run argv
+            set vmID to item 1 of argv
+            set appPath to item 2 of argv
+            if appPath is "" then set appPath to POSIX path of (path to application id "com.utmapp.UTM")
+            using terms from application id "com.utmapp.UTM"
+              tell application appPath
+                set bootFile to open file (virtual machine id vmID) at "/proc/sys/kernel/random/boot_id" for reading
+                return read bootFile for length 37 closing true
+              end tell
+            end using terms from
+          end run
+        APPLESCRIPT
+        boot_id = command("/usr/bin/osascript", "-e", script, uuid, utm_app_path, timeout: 5)
+        return boot_id if UUID.match?(boot_id)
+
+        raise ActionFailed, "UTM guest agent returned an invalid boot ID for VM #{uuid}"
       end
 
       def import_vm(bundle)

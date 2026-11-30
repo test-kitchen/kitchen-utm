@@ -35,6 +35,20 @@ For a retained manifest, set `driver.box_manifest` and replace the local path wi
 
 With a Test Kitchen version that supports live driver status, run `kitchen list --live` to see the UTM state for instances in the current project. The driver queries UTM by the recorded VM UUID, so a renamed VM still appears. An unavailable or invalid UTM inventory reports an unknown status.
 
+For guest-agent discovery, `driver.ip_timeout` sets the deadline for finding a reported IPv4 address whose SSH port accepts a TCP connection from the Mac. Set `driver.ssh_port` or the SSH transport's `port` for a non-default SSH port. Kitchen's SSH transport handles authentication and connection retries.
+
+### VM sizing
+
+Set `driver.cpus` and `driver.memory` to override the box's CPU count and RAM in MiB. Both settings accept positive integers and can be set per platform or suite. Omitted values retain the box defaults when creating a VM.
+
+```yaml
+platforms:
+  - name: almalinux-10
+    driver:
+      cpus: 2
+      memory: 1536
+```
+
 ### SSH over a forwarded port
 
 For a QEMU box with an Emulated VLAN network adapter, set `driver.ssh_forward_port` to forward a local TCP port on `127.0.0.1` to guest port 22. Kitchen uses that endpoint without guest-agent IP discovery. Use a distinct, available port for each concurrently running instance.
@@ -50,6 +64,20 @@ suites:
 ```
 
 Configure authentication in the SSH transport. Leave `driver.ssh_host` and `driver.ssh_port` unset for forwarded instances. Destroy and recreate an existing instance to change its port.
+
+Kitchen can prepare multiple instances with `kitchen create all --concurrency=2`. The driver sends one start request at a time to the shared UTM process for the current macOS user. Box preparation and guest readiness checks can overlap, and both guests can run together after startup.
+
+### Driver power operations
+
+The driver exposes `suspend(state)` and `resume(state)` for a Kitchen instance with a recorded UTM UUID. Suspend pauses a running guest in memory. Resume continues that guest from its paused state. Repeat requests for the same state succeed without a second UTM call. The driver keeps the instance's saved lifecycle and SSH settings so Kitchen can reconnect after resuming.
+
+`halt(state)` asks a running guest to shut down and waits for UTM to report that it stopped. Set `driver.graceful_halt_timeout` to change the default deadline of 60 seconds. Kitchen reports an error when the guest does not stop by the deadline. Resume a paused guest before halting it.
+
+`reload(state)` halts the existing VM, applies the configured CPU and memory overrides, restarts the same VM and refreshes its SSH endpoint. Omitted settings retain the stopped VM's current values. A caller persisting Kitchen state should save the updated endpoint after a successful reload.
+
+`reboot(state)` resolves the SSH endpoint for a running systemd Linux guest before requesting reboot, then reconnects and checks for a new boot ID. It requires the SSH account to be able to run `systemd-run` with passwordless sudo. Use `driver.reboot_timeout` to change the 180-second deadline for scheduling the reboot and reconnecting. The caller can persist the refreshed SSH endpoint after success.
+
+Automatic address discovery also requires a working QEMU guest agent. The driver compares the SSH endpoint's boot ID with the boot ID read from the managed UTM VM before submitting the reboot and after reconnecting.
 
 ### Driver snapshot interface
 

@@ -1,4 +1,6 @@
 require "minitest/autorun"
+require "fileutils"
+require "tmpdir"
 require "kitchen/driver/utm"
 
 class UtmSpec < Minitest::Test
@@ -42,6 +44,139 @@ class UtmSpec < Minitest::Test
     end
   end
 
+  class StartLockProbe < FakeUtm
+    attr_accessor :lock_path, :fail_start
+    attr_reader :lock_held_at_start
+
+    private
+
+    def start_lock_path
+      lock_path
+    end
+
+    def utmctl(*args, timeout:)
+      if args.first == "start"
+        File.open(lock_path, File::RDWR) do |observer|
+          @lock_held_at_start = !observer.flock(File::LOCK_EX | File::LOCK_NB)
+        end
+        raise Kitchen::ActionFailed, "simulated UTM start failure" if fail_start
+      end
+      super
+    end
+  end
+
+  class ReadinessProbe < FakeUtm
+    attr_accessor :address_reports
+    attr_reader :probes
+
+    def initialize(config)
+      super(config)
+      @probes = []
+    end
+
+    def instance
+      Struct.new(:transport).new({ port: 2222 })
+    end
+
+    private
+
+    def utmctl(*args, timeout:)
+      return address_reports.shift.to_s if args.first == "ip-address"
+
+      super
+    end
+
+    def tcp_reachable?(host, port, timeout)
+      @probes << [host, port, timeout]
+      host == "192.0.2.20"
+    end
+
+    def sleep(seconds)
+      super if address_reports.empty?
+    end
+  end
+
+  class HaltProbe < FakeUtm
+    attr_accessor :reported_state, :status_error
+
+    private
+
+    def utmctl(*args, timeout:)
+      super
+      return unless args.first == "status"
+
+      if status_error
+        error = status_error
+        self.status_error = nil
+        raise Kitchen::ActionFailed, error
+      end
+
+      reported_state
+    end
+  end
+
+  class ReloadProbe < HaltProbe
+    attr_accessor :fail_update
+
+    private
+
+    def command(*args, timeout: 30)
+      @events << ["configuration", *args.last(4)]
+      raise Kitchen::ActionFailed, "UTM rejected configuration" if fail_update
+    end
+  end
+
+  class RebootProbe < FakeUtm
+    attr_reader :guest_commands, :closed_connections, :connection_hosts, :guest_agent_targets
+    attr_accessor :verification_failures, :addresses, :execute_delay, :cleanup_delay, :guest_boot_ids
+
+    def initialize(config)
+      super(config)
+      @guest_commands = []
+      @closed_connections = 0
+      @connection_hosts = []
+      @guest_agent_targets = []
+      @guest_boot_ids = []
+      @verification_failures = 0
+    end
+
+    def instance
+      Struct.new(:transport).new(self)
+    end
+
+    def connection(state)
+      @connection_hosts << state.fetch(:hostname)
+      self
+    end
+
+    def execute(command)
+      @guest_commands << Shellwords.split(command).fetch(2)
+      Kernel.sleep(execute_delay) if execute_delay
+      return if @guest_commands.size == 1 || verification_failures.zero?
+
+      self.verification_failures -= 1
+      raise Kitchen::Transport::TransportFailed, "guest is rebooting"
+    end
+
+    def cleanup!
+      @closed_connections += 1
+      Kernel.sleep(cleanup_delay) if cleanup_delay
+    end
+
+    private
+
+    def command(*arguments, timeout:)
+      @guest_agent_targets << arguments.fetch(3)
+      guest_boot_ids.shift
+    end
+
+    def wait_for_ip(_uuid, _timeout)
+      addresses.shift
+    end
+
+    def sleep(_seconds); end
+  end
+
   def setup
     @driver = FakeUtm.new
     @state = {}
@@ -83,5 +218,245 @@ class UtmSpec < Minitest::Test
     assert_match(/Run kitchen destroy before changing/, error.message)
     driver.destroy(@state)
     assert_empty @state
+  end
+
+  def test_rejects_invalid_sizing_before_creating_vm
+    [{ cpus: 0 }, { memory: "1536" }].each do |invalid_config|
+      driver = FakeUtm.new(invalid_config)
+      error = assert_raises(Kitchen::ActionFailed) { driver.create(@state) }
+      assert_match(/driver\.#{invalid_config.keys.first} must be a positive integer/, error.message)
+      assert_empty driver.events
+      assert_empty @state
+    end
+  end
+
+  def test_start_holds_shared_lock_and_failure_releases_it
+    Dir.mktmpdir do |directory|
+      driver = StartLockProbe.new
+      driver.lock_path = File.join(directory, "shared-start.lock")
+      driver.fail_start = true
+      assert_raises(Kitchen::ActionFailed) { driver.create(@state) }
+      assert driver.lock_held_at_start
+      File.open(driver.lock_path, File::RDWR) do |observer|
+        assert observer.flock(File::LOCK_EX | File::LOCK_NB)
+      end
+
+      driver.fail_start = false
+      driver.create(@state)
+      assert driver.lock_held_at_start
+      assert_equal "127.0.0.1", @state[:hostname]
+    end
+  end
+
+  def test_suspends_and_resumes_only_the_recorded_vm
+    uuid = "ab2900f1-9f65-4091-83ac-f86601e01773"
+    state = { utm_uuid: uuid, hostname: "127.0.0.1", port: 23221, last_action: "verify" }.freeze
+    @driver.vms = [[uuid.upcase, "started", "renamed VM"]]
+    assert_nil @driver.suspend(state)
+    assert_equal [["suspend", uuid.upcase]], @driver.events
+
+    @driver.vms.first[1] = "paused"
+    assert_nil @driver.suspend(state)
+    assert_nil @driver.resume(state)
+    assert_equal [["suspend", uuid.upcase], ["start", uuid.upcase]], @driver.events
+
+    @driver.vms.first[1] = "started"
+    assert_nil @driver.resume(state)
+    assert_equal 2, @driver.events.size
+  end
+
+  def test_resume_does_not_boot_a_stopped_or_unowned_vm
+    uuid = "ab2900f1-9f65-4091-83ac-f86601e01773"
+    @driver.vms = [[uuid, "stopped", "original"]]
+    assert_raises(Kitchen::ActionFailed) { @driver.resume(utm_name: "original") }
+    assert_raises(Kitchen::ActionFailed) { @driver.resume(utm_uuid: uuid) }
+    assert_empty @driver.events
+  end
+
+  def test_halt_requests_shutdown_and_confirms_the_existing_vm_stopped
+    uuid = "ab2900f1-9f65-4091-83ac-f86601e01773"
+    driver = HaltProbe.new(graceful_halt_timeout: 1)
+    driver.vms = [[uuid, "started", "renamed VM"]]
+    driver.reported_state = "stopped"
+    state = { utm_uuid: uuid, last_action: "verify" }.freeze
+
+    assert_nil driver.halt(state)
+    assert_equal [["stop", uuid, "--request"], ["status", uuid]], driver.events
+
+    driver.vms.first[1] = "stopped"
+    assert_nil driver.halt(state)
+    assert_equal 2, driver.events.size
+  end
+
+  def test_halt_times_out_without_forcing_a_guest_that_ignores_the_request
+    uuid = "ab2900f1-9f65-4091-83ac-f86601e01773"
+    driver = HaltProbe.new(graceful_halt_timeout: 0.1)
+    driver.vms = [[uuid, "started", "original"]]
+    driver.reported_state = "started"
+    driver.status_error = "temporary backend error"
+
+    error = assert_raises(Kitchen::ActionFailed) { driver.halt(utm_uuid: uuid) }
+    assert_match(/did not shut down within 0.1 seconds/, error.message)
+    assert_match(/temporary backend error/, error.message)
+    assert_equal [["stop", uuid, "--request"]], driver.events.select { |event| event.first == "stop" }
+  end
+
+  def test_halt_can_recover_from_a_failed_status_query
+    uuid = "ab2900f1-9f65-4091-83ac-f86601e01773"
+    driver = HaltProbe.new(graceful_halt_timeout: 3)
+    driver.vms = [[uuid, "stopping", "original"]]
+    driver.status_error = "temporary backend error"
+    driver.reported_state = "stopped"
+
+    assert_nil driver.halt(utm_uuid: uuid)
+    assert_equal [["status", uuid], ["status", uuid]], driver.events
+  end
+
+  def test_reload_applies_sizing_and_keeps_existing_vm_and_state
+    uuid = "ab2900f1-9f65-4091-83ac-f86601e01773"
+    driver = ReloadProbe.new(cpus: 3, memory: 1536, ssh_forward_port: 23221, utmctl: "/bin/sh")
+    driver.vms = [[uuid, "stopped", "renamed VM"]]
+    state = { utm_uuid: uuid, utm_name: "original", utm_ssh_forward_port: 23221, last_action: "verify",
+              hostname: "old", port: 22 }
+
+    driver.reload(state)
+
+    assert_equal [:check_forward_port, 23221], driver.events[0]
+    assert_equal ["configuration", uuid, "3", "1536", ""], driver.events[1]
+    assert_equal ["start", uuid], driver.events[2]
+    assert_equal [uuid, "verify", "127.0.0.1", 23221], state.values_at(:utm_uuid, :last_action, :hostname, :port)
+  end
+
+  def test_reload_sends_sizing_to_the_app_found_on_path
+    uuid = "ab2900f1-9f65-4091-83ac-f86601e01773"
+    previous_path = ENV["PATH"]
+    Dir.mktmpdir("utm-reload-app-") do |directory|
+      app = File.join(File.realpath(directory), "Alternate UTM.app")
+      bin = File.join(app, "Contents", "MacOS")
+      executable = File.join(bin, "utmctl")
+      FileUtils.mkdir_p(bin)
+      File.write(executable, "#!/bin/sh\n")
+      File.chmod(0o755, executable)
+      ENV["PATH"] = bin
+      driver = ReloadProbe.new(cpus: 3, ssh_host: "127.0.0.1", utmctl: "utmctl")
+      driver.vms = [[uuid, "stopped", "original"]]
+
+      driver.reload(utm_uuid: uuid)
+
+      assert_equal [["configuration", uuid, "3", "", app], ["start", uuid]], driver.events
+    end
+  ensure
+    ENV["PATH"] = previous_path
+  end
+
+  def test_reload_leaves_the_vm_stopped_if_sizing_fails
+    uuid = "ab2900f1-9f65-4091-83ac-f86601e01773"
+    driver = ReloadProbe.new(cpus: 3, ssh_host: "127.0.0.1", utmctl: "/bin/sh")
+    driver.vms = [[uuid, "stopped", "original"]]
+    driver.fail_update = true
+    state = { utm_uuid: uuid, hostname: "old", port: 22, last_action: "verify" }
+
+    error = assert_raises(Kitchen::ActionFailed) { driver.reload(state) }
+    assert_equal "UTM rejected configuration", error.message
+    assert_equal ["configuration"], driver.events.map(&:first)
+    assert_equal({ utm_uuid: uuid, last_action: "verify" }, state)
+  end
+
+  def test_reboot_uses_a_guest_boot_marker_and_reconnects
+    uuid = "ab2900f1-9f65-4091-83ac-f86601e01773"
+    driver = RebootProbe.new(reboot_timeout: 1, utmctl: "/bin/sh")
+    driver.vms = [[uuid, "started", "original"]]
+    driver.verification_failures = 1
+    driver.addresses = %w[192.0.2.10 192.0.2.10 192.0.2.20]
+    old_boot = "12755e8d-42ae-41d0-83f3-0796169b13d8"
+    new_boot = "cd74765a-b8ab-4cba-a795-89968ff255c0"
+    driver.guest_boot_ids = [old_boot, new_boot, new_boot]
+    state = { utm_uuid: uuid, hostname: "192.0.2.200", last_action: "verify" }
+
+    assert_nil driver.reboot(state)
+    submit, first_check, second_check, cleanup = driver.guest_commands
+    assert_includes submit, "systemctl reboot"
+    assert submit.start_with?("test \"$(cat /proc/sys/kernel/random/boot_id)\" = #{old_boot} || ")
+    marker = submit[%r{/var/tmp/kitchen-utm-reboot-[a-f0-9-]+}]
+    assert_includes first_check, marker
+    assert_includes first_check, 'current_boot=$(cat /proc/sys/kernel/random/boot_id)'
+    assert_includes first_check, 'test "$current_boot" != "$previous_boot"'
+    assert_includes first_check, "test \"$previous_boot\" = #{old_boot}"
+    assert_includes first_check, "test \"$current_boot\" = #{new_boot}"
+    assert_equal first_check, second_check
+    refute_includes first_check, "rm "
+    assert_equal "rm -f -- #{marker}", cleanup
+    assert_equal %w[192.0.2.10 192.0.2.10 192.0.2.20 192.0.2.20], driver.connection_hosts
+    assert_equal({ utm_uuid: uuid, hostname: "192.0.2.20", last_action: "verify" }, state)
+    assert_equal 4, driver.closed_connections
+    assert_equal [uuid, uuid, uuid], driver.guest_agent_targets
+    assert_empty driver.events
+  end
+
+  def test_reboot_refuses_discovery_when_the_guest_agent_does_not_prove_identity
+    uuid = "ab2900f1-9f65-4091-83ac-f86601e01773"
+    driver = RebootProbe.new(reboot_timeout: 1, utmctl: "/bin/sh")
+    driver.vms = [[uuid, "started", "original"]]
+    driver.addresses = ["192.0.2.10"]
+    driver.guest_boot_ids = ["invalid"]
+    state = { utm_uuid: uuid, hostname: "192.0.2.200" }
+
+    error = assert_raises(Kitchen::ActionFailed) { driver.reboot(state) }
+
+    assert_match(/invalid boot ID/, error.message)
+    assert_empty driver.guest_commands
+    assert_equal({ utm_uuid: uuid, hostname: "192.0.2.200" }, state)
+  end
+
+  def test_reboot_does_not_use_ssh_for_a_stopped_vm
+    uuid = "ab2900f1-9f65-4091-83ac-f86601e01773"
+    driver = RebootProbe.new(reboot_timeout: 1)
+    driver.vms = [[uuid, "stopped", "original"]]
+
+    assert_raises(Kitchen::ActionFailed) { driver.reboot(utm_uuid: uuid, hostname: "127.0.0.1") }
+    assert_empty driver.guest_commands
+  end
+
+  def test_reboot_deadline_also_bounds_ssh_cleanup
+    uuid = "ab2900f1-9f65-4091-83ac-f86601e01773"
+    driver = RebootProbe.new(reboot_timeout: 0.1, ssh_host: "127.0.0.1")
+    driver.vms = [[uuid, "started", "original"]]
+    driver.execute_delay = 1
+    driver.cleanup_delay = 1
+    start = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+
+    error = assert_raises(Kitchen::ActionFailed) { driver.reboot(utm_uuid: uuid) }
+    assert_match(/did not confirm a new guest boot/, error.message)
+    assert_equal 1, driver.closed_connections
+    assert_operator Process.clock_gettime(Process::CLOCK_MONOTONIC) - start, :<, 0.75
+  end
+
+  def test_uses_first_reachable_reported_ipv4_and_transport_port
+    driver = ReadinessProbe.new(ip_timeout: 1)
+    driver.address_reports = ["::1 127.0.0.1 192.0.2.10 192.0.2.10 192.0.2.20"]
+    driver.create(@state)
+
+    assert_equal "192.0.2.20", @state[:hostname]
+    assert_equal [["192.0.2.10", 2222], ["192.0.2.20", 2222]], driver.probes.map { |probe| probe.first(2) }
+    assert driver.probes.all? { |probe| probe.last.positive? && probe.last <= 0.5 }
+  end
+
+  def test_discovery_failure_names_the_ssh_port_and_override
+    driver = ReadinessProbe.new(ip_timeout: 0.1, ssh_port: 2201)
+    driver.address_reports = ["192.0.2.10"]
+
+    error = assert_raises(Kitchen::ActionFailed) { driver.create(@state) }
+    assert_match(/SSH port 2201.*driver.ssh_forward_port/, error.message)
+    assert_equal 2201, driver.probes.first[1]
+    assert_nil @state[:hostname]
+  end
+
+  def test_retries_when_an_address_is_reported_before_ssh_is_ready
+    driver = ReadinessProbe.new(ip_timeout: 1)
+    driver.address_reports = ["192.0.2.10", "192.0.2.20"]
+    driver.create(@state)
+
+    assert_equal "192.0.2.20", @state[:hostname]
+    assert_equal %w[192.0.2.10 192.0.2.20], driver.probes.map(&:first)
   end
 end

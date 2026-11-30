@@ -1,10 +1,13 @@
 require "ipaddr"
 require "securerandom"
+require "shellwords"
 require "socket"
 require "time"
+require "timeout"
 require "kitchen"
 require "kitchen/box/source"
 require "kitchen/state_file"
+require "net/ssh"
 require_relative "utm/control"
 require_relative "utm/box_preparation"
 require_relative "utm/snapshots"
@@ -23,10 +26,16 @@ module Kitchen
       default_config :ssh_host
       default_config :ssh_port
       default_config :ssh_forward_port
+      default_config :cpus
+      default_config :memory
       default_config :ip_timeout, 180
+      default_config :graceful_halt_timeout, 60
+      default_config :reboot_timeout, 180
 
       def create(state)
+        validate_sizing
         forward_port = validate_ssh_forward(state)
+        discovery_timeout = ip_discovery_timeout unless forward_port || config[:ssh_host]
         vm = managed_vm(state)
         unless vm
           if state[:utm_uuid]
@@ -47,11 +56,12 @@ module Kitchen
           checkpoint(state)
         end
         if %w[stopped paused].include?(status)
-          check_forward_port(forward_port) if forward_port && status == "stopped"
-          utmctl("start", uuid, timeout: 120)
+          with_start_lock do
+            check_forward_port(forward_port) if forward_port && status == "stopped"
+            utmctl("start", uuid, timeout: 120)
+          end
         end
-        state[:hostname] = forward_port ? "127.0.0.1" : config[:ssh_host] || wait_for_ip(uuid)
-        state[:port] = forward_port || config[:ssh_port] if forward_port || config[:ssh_port]
+        configure_endpoint(state, uuid, forward_port, discovery_timeout)
       end
 
       def destroy(state)
@@ -81,11 +91,206 @@ module Kitchen
         status_report(nil, "unknown", e.message, uuid)
       end
 
+      def suspend(state)
+        change_suspend_state(state, "suspend", from: "started", to: "paused")
+      end
+
+      def resume(state)
+        change_suspend_state(state, "start", from: "paused", to: "started")
+      end
+
+      def halt(state)
+        timeout = Float(config[:graceful_halt_timeout], exception: false)
+        unless timeout&.finite? && timeout.positive?
+          raise ActionFailed, "driver.graceful_halt_timeout must be a positive, finite number of seconds"
+        end
+
+        uuid, deadline = with_start_lock do
+          id, status = require_managed_power_vm(state)
+          return if status == "stopped"
+          unless %w[started stopping].include?(status)
+            raise ActionFailed, "UTM VM #{id} is #{status}; halt requires a running or stopping VM"
+          end
+
+          deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + timeout
+          utmctl("stop", id, "--request", timeout: timeout) if status == "started"
+          [id, deadline]
+        end
+
+        wait_for_halt(uuid, deadline, timeout)
+      end
+
+      def reload(state)
+        validate_sizing
+        forward_port = validate_ssh_forward(state)
+        discovery_timeout = ip_discovery_timeout unless forward_port || config[:ssh_host]
+        halt(state)
+        state.delete(:hostname)
+        state.delete(:port)
+
+        uuid = with_start_lock do
+          id, status = require_managed_power_vm(state)
+          raise ActionFailed, "UTM VM #{id} is #{status}; reload requires a stopped VM" unless status == "stopped"
+
+          check_forward_port(forward_port) if forward_port
+          update_vm_sizing(id, cpus: config[:cpus], memory: config[:memory])
+          utmctl("start", id, timeout: 120)
+          id
+        end
+        configure_endpoint(state, uuid, forward_port, discovery_timeout)
+      end
+
+      def reboot(state)
+        timeout = Float(config[:reboot_timeout], exception: false)
+        unless timeout&.finite? && timeout.positive?
+          raise ActionFailed, "driver.reboot_timeout must be a positive, finite number of seconds"
+        end
+
+        uuid, status = require_managed_power_vm(state)
+        raise ActionFailed, "UTM VM #{uuid} must be running before reboot" unless status == "started"
+
+        forward_port = validate_ssh_forward(state)
+        discover_endpoint = !(forward_port || config[:ssh_host])
+        discovery_timeout = ip_discovery_timeout if discover_endpoint
+        marker = "/var/tmp/kitchen-utm-reboot-#{SecureRandom.uuid}"
+        boot_id = "/proc/sys/kernel/random/boot_id"
+        submit = "set -C; umask 077; cat #{boot_id} > #{marker} && " \
+          "(sudo -n systemd-run --on-active=3s /usr/bin/systemctl reboot || { rm -- #{marker}; exit 1; })"
+        verify = "test -s #{marker} && current_boot=$(cat #{boot_id}) && previous_boot=$(cat #{marker}) && " \
+          "test -n \"$current_boot\" && test \"$current_boot\" != \"$previous_boot\""
+
+        resolve_endpoint = lambda do
+          connection_state = state.except(:hostname, :port)
+          configure_endpoint(connection_state, uuid, forward_port, discovery_timeout)
+          connection_state
+        end
+        deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + timeout
+        connection_state = Timeout.timeout(timeout) do
+          endpoint = resolve_endpoint.call
+          if discover_endpoint
+            expected_boot = managed_guest_boot_id(uuid)
+            submit = "test \"$(cat #{boot_id})\" = #{Shellwords.escape(expected_boot)} || " \
+              "{ echo 'SSH endpoint does not match the managed UTM guest' >&2; exit 1; }; #{submit}"
+          end
+          execute_guest_command(endpoint, submit, deadline)
+          wait_for_reboot(deadline) do
+            command = verify
+            if discover_endpoint
+              current_boot = managed_guest_boot_id(uuid)
+              command += " && test \"$previous_boot\" = #{Shellwords.escape(expected_boot)}" \
+                " && test \"$current_boot\" = #{Shellwords.escape(current_boot)}"
+            end
+            [resolve_endpoint.call, command]
+          end
+        end
+        state[:hostname] = connection_state.fetch(:hostname)
+        state.delete(:port)
+        state[:port] = connection_state[:port] if connection_state.key?(:port)
+        remove_reboot_marker(connection_state, marker)
+      rescue Timeout::Error
+        raise ActionFailed, "UTM VM #{uuid} did not confirm a new guest boot within #{timeout} seconds"
+      rescue Kitchen::Transport::TransportFailed, Net::SSH::Exception, IOError, SystemCallError => e
+        raise ActionFailed, "Could not request a reboot of UTM VM #{uuid}: #{e.message}"
+      end
+
       private
 
       def status_report(live, state, message, uuid = nil)
         { live: live, state: state, source: "driver", resource_id: uuid,
           message: message, checked_at: Time.now.utc.iso8601 }
+      end
+
+      def execute_guest_command(state, command, deadline)
+        transport = instance.transport
+        transport.connection(state).execute("/bin/sh -c #{Shellwords.escape(command)}")
+      ensure
+        cleanup_guest_connection(transport, deadline) if transport
+      end
+
+      def cleanup_guest_connection(transport, deadline)
+        remaining = deadline - Process.clock_gettime(Process::CLOCK_MONOTONIC)
+        cleanup_timeout = remaining.positive? ? remaining : 0.2
+        Timeout.timeout(cleanup_timeout) { transport.cleanup! }
+      rescue Timeout::Error, Kitchen::Transport::TransportFailed, Net::SSH::Exception, IOError, SystemCallError
+        nil
+      end
+
+      def wait_for_reboot(deadline)
+        loop do
+          sleep 2
+          begin
+            state, command = yield
+            execute_guest_command(state, command, deadline)
+            return state
+          rescue ActionFailed, Kitchen::Transport::TransportFailed, Net::SSH::Exception, IOError, SystemCallError
+            # SSH may disconnect before the guest has booted.
+          end
+        end
+      end
+
+      def remove_reboot_marker(state, marker)
+        deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + 2
+        Timeout.timeout(2) { execute_guest_command(state, "rm -f -- #{marker}", deadline) }
+        nil
+      rescue Timeout::Error, Kitchen::Transport::TransportFailed, Net::SSH::Exception, IOError, SystemCallError
+        nil
+      end
+
+      def configure_endpoint(state, uuid, forward_port, discovery_timeout)
+        state[:hostname] = forward_port ? "127.0.0.1" : config[:ssh_host] || wait_for_ip(uuid, discovery_timeout)
+        state[:port] = forward_port || config[:ssh_port] if forward_port || config[:ssh_port]
+      end
+
+      def require_managed_power_vm(state)
+        id = state[:utm_uuid]
+        unless UtmControl::UUID.match?(id.to_s)
+          raise ActionFailed, "No managed UTM VM UUID is recorded for this instance"
+        end
+
+        vm = managed_vm(utm_uuid: id)
+        raise ActionFailed, "UTM has no matching managed VM for #{id}" unless vm
+
+        vm
+      end
+
+      def change_suspend_state(state, command, from:, to:)
+        with_start_lock do
+          uuid, status = require_managed_power_vm(state)
+          return if status == to
+
+          unless status == from
+            raise ActionFailed, "UTM VM #{uuid} is #{status}; expected #{from} before requesting #{to}"
+          end
+
+          utmctl(command, uuid, timeout: 120)
+          nil
+        end
+      end
+
+      def wait_for_halt(uuid, deadline, timeout)
+        last_error = nil
+        while (remaining = deadline - Process.clock_gettime(Process::CLOCK_MONOTONIC)) > 0
+          begin
+            return if utmctl("status", uuid, timeout: [remaining, 5].min).downcase == "stopped"
+          rescue ActionFailed => e
+            last_error = e.message
+          end
+
+          remaining = deadline - Process.clock_gettime(Process::CLOCK_MONOTONIC)
+          sleep [remaining, 1].min if remaining.positive?
+        end
+
+        message = "UTM VM #{uuid} did not shut down within #{timeout} seconds. Check the guest before retrying."
+        raise ActionFailed, [message, last_error].compact.join(" ")
+      end
+
+      def validate_sizing
+        %i[cpus memory].each do |setting|
+          value = config[setting]
+          next if value.nil? || (value.is_a?(Integer) && value.positive?)
+
+          raise ActionFailed, "driver.#{setting} must be a positive integer"
+        end
       end
 
       def validate_ssh_forward(state)
@@ -133,18 +338,30 @@ module Kitchen
       end
 
       def import_box(source, name)
-        UtmBoxPreparation.new(method(:command)).with_prepared_bundle(source, name: name, ssh_forward_port: config[:ssh_forward_port]) do |bundle|
+        preparation = UtmBoxPreparation.new(method(:command))
+        preparation.with_prepared_bundle(source, name: name, ssh_forward_port: config[:ssh_forward_port],
+                                         cpus: config[:cpus], memory: config[:memory]) do |bundle|
           import_vm(bundle)
         end
       end
 
-      def wait_for_ip(uuid)
-        deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + Float(config[:ip_timeout])
+      def ip_discovery_timeout
+        timeout = Float(config[:ip_timeout], exception: false)
+        unless timeout&.finite? && timeout.positive?
+          raise ActionFailed, "driver.ip_timeout must be a positive, finite number of seconds"
+        end
+
+        timeout
+      end
+
+      def wait_for_ip(uuid, timeout)
+        port = config[:ssh_port] || instance.transport[:port] || 22
+        deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + timeout
         last_error = nil
         while (remaining = deadline - Process.clock_gettime(Process::CLOCK_MONOTONIC)) > 0
           begin
             addresses = utmctl("ip-address", uuid, timeout: [remaining, 5].min)
-            address = addresses.split.find { |candidate| usable_ipv4?(candidate) }
+            address = reachable_ssh_address(addresses, port, deadline)
             return address if address
           rescue ActionFailed => e
             last_error = e.message
@@ -152,10 +369,29 @@ module Kitchen
           remaining = deadline - Process.clock_gettime(Process::CLOCK_MONOTONIC)
           sleep [remaining, 2].min if remaining.positive?
         end
-        raise ActionFailed, ["UTM did not report a guest IPv4 address. Set driver.ssh_host or check the guest agent.", last_error].compact.join(" ")
+        message = "No UTM guest IPv4 address accepted a TCP connection on SSH port #{port} within #{timeout} seconds. " \
+          "Check the guest agent, network and SSH service, or configure driver.ssh_forward_port or driver.ssh_host."
+        raise ActionFailed, [message, last_error].compact.join(" ")
+      end
+
+      def reachable_ssh_address(addresses, port, deadline)
+        addresses.split.uniq.find do |candidate|
+          remaining = deadline - Process.clock_gettime(Process::CLOCK_MONOTONIC)
+          break if remaining <= 0
+
+          usable_ipv4?(candidate) && tcp_reachable?(candidate, port, [remaining, 0.5].min)
+        end
+      end
+
+      def tcp_reachable?(host, port, timeout)
+        Socket.tcp(host, port, connect_timeout: timeout) { true }
+      rescue SocketError, SystemCallError, IOError
+        false
       end
 
       def usable_ipv4?(candidate)
+        return false unless candidate.match?(/\A[0-9.]+\z/)
+
         address = IPAddr.new(candidate)
         address.ipv4? && !address.loopback? && !address.link_local? && !address.to_i.zero?
       rescue IPAddr::InvalidAddressError
