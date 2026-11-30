@@ -49,6 +49,12 @@ platforms:
       memory: 1536
 ```
 
+### Headless QEMU guests
+
+Set `driver.headless: true` to run a QEMU guest without a display window. Kitchen removes display devices and built-in serial terminals from the prepared VM. Other serial devices, such as pseudo-TTYs, remain available. UTM must stay open while the guest runs.
+
+The default preserves the box's display and serial configuration. Destroy and recreate an existing instance to change this setting.
+
 ### SSH over a forwarded port
 
 For a QEMU box with an Emulated VLAN network adapter, set `driver.ssh_forward_port` to forward a local TCP port on `127.0.0.1` to guest port 22. Kitchen uses that endpoint without guest-agent IP discovery. Use a distinct, available port for each concurrently running instance.
