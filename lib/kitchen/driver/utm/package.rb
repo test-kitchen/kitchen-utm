@@ -1,3 +1,5 @@
+require_relative "package_bundle"
+
 module Kitchen
   module Driver
     module UtmPackage
@@ -15,6 +17,16 @@ module Kitchen
               if status of targetVM is not stopped then error "Stop the UTM VM before packaging"
               if backend of targetVM is not qemu then error "Kitchen packaging requires a QEMU VM"
               set vmConfiguration to get configuration of targetVM
+              repeat with vmDrive in drives of vmConfiguration
+                if removable of vmDrive then
+                  try
+                    set mountedSource to source of vmDrive
+                  on error number -1728
+                    set mountedSource to missing value
+                  end try
+                  if mountedSource is not missing value then error "Detach the external UTM media before packaging"
+                end if
+              end repeat
               set guestArchitecture to architecture of vmConfiguration as text
               if exportPath is not "" then
                 with timeout of 300 seconds
@@ -39,10 +51,7 @@ module Kitchen
           .publish(runner: runner, before_publish: verify_source) do |directory|
             bundle = File.join(directory, "box.utm")
             verify_package_source(uuid, architecture, bundle)
-            plist = File.join(bundle, "config.plist")
-            unless File.directory?(bundle) && !File.symlink?(bundle) && File.file?(plist) && !File.symlink?(plist)
-              raise ActionFailed, "UTM did not export a bundle with a regular config.plist"
-            end
+            UtmPackageBundle.new(bundle, method(:command)).prepare
 
             ["box.utm"]
           end

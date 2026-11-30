@@ -23,13 +23,14 @@ class UtmPackageSpec < Minitest::Test
 
   class Driver < Kitchen::Driver::Utm
     attr_reader :calls
-    attr_accessor :architectures, :include_config
+    attr_accessor :architectures, :configuration, :drive, :include_config
 
     def initialize(root)
       super(kitchen_root: root)
       @calls = []
       @architectures = %w[aarch64 aarch64 aarch64]
       @include_config = true
+      @configuration = "<plist><dict/></plist>"
     end
 
     def instance
@@ -50,7 +51,13 @@ class UtmPackageSpec < Minitest::Test
       "/path/to/UTM.app"
     end
 
-    def command(executable, *args, timeout:)
+    def command(executable, *args, timeout: 30)
+      if executable == "/usr/bin/plutil"
+        return File.read(args.last) if args.first == "-convert"
+
+        @calls << args[0...-1]
+        return
+      end
       if executable == "fake-tar"
         @calls << args
         return
@@ -60,7 +67,12 @@ class UtmPackageSpec < Minitest::Test
       @calls << [uuid, bundle.empty? ? :check : :export, app_path]
       unless bundle.empty?
         Dir.mkdir(bundle)
-        File.write(File.join(bundle, "config.plist"), "") if include_config
+        File.write(File.join(bundle, "config.plist"), configuration) if include_config
+        if drive
+          data = File.join(bundle, "Data")
+          Dir.mkdir(data)
+          File.binwrite(File.join(data, "system.qcow2"), drive)
+        end
       end
       architectures.shift
     end
@@ -103,6 +115,50 @@ class UtmPackageSpec < Minitest::Test
 
       assert_raises(Kitchen::ActionFailed) { driver.package(utm_uuid: "source-uuid") }
       assert_equal %i[check export], driver.calls.map { |call| call[1] }
+      assert_empty Dir.children(root)
+    end
+  end
+
+  def test_clears_source_port_forwards_before_archiving
+    Dir.mktmpdir do |root|
+      driver = Driver.new(root)
+      driver.configuration = <<~XML
+        <plist><dict><key>Network</key><array>
+          <dict><key>Mode</key><string>Emulated</string><key>PortForward</key><array>
+            <dict><key>HostPort</key><integer>2222</integer></dict>
+          </array></dict>
+        </array></dict></plist>
+      XML
+
+      driver.package(utm_uuid: "source-uuid")
+      assert_equal ["-replace", "Network.0.PortForward", "-array"], driver.calls[2]
+      assert_equal ["--no-mac-metadata", "utm", "arm64", "box.utm"], driver.calls[3]
+    end
+  end
+
+  def test_refuses_to_archive_a_host_path
+    Dir.mktmpdir do |root|
+      driver = Driver.new(root)
+      driver.configuration = "<plist><dict><key>Example</key><string>/host/media.iso</string></dict></plist>"
+
+      assert_raises(Kitchen::ActionFailed) { driver.package(utm_uuid: "source-uuid") }
+      assert_equal %i[check export], driver.calls.map { |call| call[1] }
+      assert_empty Dir.children(root)
+    end
+  end
+
+  def test_refuses_to_archive_a_disk_that_uses_a_backing_file
+    Dir.mktmpdir do |root|
+      driver = Driver.new(root)
+      driver.configuration = <<~XML
+        <plist><dict><key>Drive</key><array>
+          <dict><key>ImageName</key><string>system.qcow2</string></dict>
+        </array></dict></plist>
+      XML
+      driver.drive = ("QFI\xFB".b + [3, 104, 12].pack("NQ>N")).ljust(80, "\0")
+
+      error = assert_raises(Kitchen::ActionFailed) { driver.package(utm_uuid: "source-uuid") }
+      assert_match(/backing files/, error.message)
       assert_empty Dir.children(root)
     end
   end
