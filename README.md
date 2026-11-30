@@ -33,6 +33,22 @@ Run `kitchen create`, `kitchen login` and `kitchen destroy`. Use `kitchen conver
 
 For a retained manifest, set `driver.box_manifest` and replace the local path with a map containing the exact box `name` and `version`. Kitchen selects and verifies the native UTM archive using its shared box cache.
 
+### SSH over a forwarded port
+
+For a QEMU box with an Emulated VLAN network adapter, set `driver.ssh_forward_port` to forward a local TCP port on `127.0.0.1` to guest port 22. Kitchen uses that endpoint without guest-agent IP discovery. Use a distinct, available port for each concurrently running instance.
+
+```yaml
+suites:
+  - name: default
+    driver:
+      ssh_forward_port: 23221
+  - name: second
+    driver:
+      ssh_forward_port: 23222
+```
+
+Configure authentication in the SSH transport. Leave `driver.ssh_host` and `driver.ssh_port` unset for forwarded instances. Destroy and recreate an existing instance to change its port.
+
 ## Release status
 
 The first public release is pending shared remote-box support in a released version of Test Kitchen. A locally built gem is a development artifact.

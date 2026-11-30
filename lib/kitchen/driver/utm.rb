@@ -1,5 +1,6 @@
 require "ipaddr"
 require "securerandom"
+require "socket"
 require "kitchen"
 require "kitchen/box/source"
 require "kitchen/state_file"
@@ -18,16 +19,18 @@ module Kitchen
       default_config :box_cache
       default_config :ssh_host
       default_config :ssh_port
+      default_config :ssh_forward_port
       default_config :ip_timeout, 180
 
       def create(state)
+        forward_port = validate_ssh_forward(state)
         vm = managed_vm(state)
         unless vm
           if state[:utm_uuid]
             raise ActionFailed, "UTM cannot find the saved VM. Run kitchen destroy before recreating it."
           end
 
-          prepare_identity(state)
+          prepare_identity(state, forward_port)
           source = box_source("utm", state) { checkpoint(state) }
           state[:utm_uuid] = import_box(source, state.fetch(:utm_name))
           checkpoint(state)
@@ -40,9 +43,12 @@ module Kitchen
           state[:utm_uuid] = uuid
           checkpoint(state)
         end
-        utmctl("start", uuid, timeout: 120) if %w[stopped paused].include?(status)
-        state[:hostname] = config[:ssh_host] || wait_for_ip(uuid)
-        state[:port] = config[:ssh_port] if config[:ssh_port]
+        if %w[stopped paused].include?(status)
+          check_forward_port(forward_port) if forward_port && status == "stopped"
+          utmctl("start", uuid, timeout: 120)
+        end
+        state[:hostname] = forward_port ? "127.0.0.1" : config[:ssh_host] || wait_for_ip(uuid)
+        state[:port] = forward_port || config[:ssh_port] if forward_port || config[:ssh_port]
       end
 
       def destroy(state)
@@ -52,15 +58,37 @@ module Kitchen
           utmctl("delete", uuid, timeout: 120)
         end
         release_box_source(state)
-        %i[utm_uuid utm_name hostname port].each { |key| state.delete(key) }
+        %i[utm_uuid utm_name utm_ssh_forward_port hostname port].each { |key| state.delete(key) }
       end
 
       private
 
-      def prepare_identity(state)
+      def validate_ssh_forward(state)
+        port = config[:ssh_forward_port]
+        unless port.nil? || (port.is_a?(Integer) && (1024..65_535).cover?(port))
+          raise ActionFailed, "driver.ssh_forward_port must be an integer from 1024 to 65535"
+        end
+        if port && (config[:ssh_host] || config[:ssh_port])
+          raise ActionFailed, "driver.ssh_forward_port supplies the SSH endpoint. Remove driver.ssh_host and driver.ssh_port."
+        end
+        if state[:utm_name] && state[:utm_ssh_forward_port] != port
+          raise ActionFailed, "Run kitchen destroy before changing driver.ssh_forward_port"
+        end
+
+        port
+      end
+
+      def check_forward_port(port)
+        TCPServer.open("127.0.0.1", port) { |_listener| }
+      rescue Errno::EADDRINUSE, Errno::EACCES => e
+        raise ActionFailed, "Cannot use SSH forwarding port #{port}: #{e.message}"
+      end
+
+      def prepare_identity(state, forward_port)
         return if state[:utm_name]
 
         state[:utm_name] = "kitchen-#{SecureRandom.uuid}"
+        state[:utm_ssh_forward_port] = forward_port if forward_port
         checkpoint(state)
       end
 
@@ -80,7 +108,7 @@ module Kitchen
       end
 
       def import_box(source, name)
-        UtmBoxPreparation.new(method(:command)).with_prepared_bundle(source, name: name) do |bundle|
+        UtmBoxPreparation.new(method(:command)).with_prepared_bundle(source, name: name, ssh_forward_port: config[:ssh_forward_port]) do |bundle|
           import_vm(bundle)
         end
       end

@@ -9,6 +9,7 @@ class BoxPreparationSpec < Minitest::Test
   def setup
     @directory = Dir.mktmpdir
     @architecture = RbConfig::CONFIG.fetch("host_cpu") == "x86_64" ? "amd64" : "arm64"
+    @commands = []
     @preparation = Kitchen::Driver::UtmBoxPreparation.new(method(:run_command))
   end
 
@@ -44,6 +45,41 @@ class BoxPreparationSpec < Minitest::Test
     assert_match(/Expected a UTM #{@architecture} box/, error.message)
   end
 
+  def test_assigns_fresh_unicast_addresses_to_each_adapter
+    archive = build_box(network: true)
+    original = Digest::SHA256.file(archive).hexdigest
+    addresses = %w[kitchen-one kitchen-two].flat_map do |name|
+      @preparation.with_prepared_bundle(archive, name: name) do |bundle|
+        config = REXML::Document.new(File.read(File.join(bundle, "config.plist")))
+        config.elements.to_a("plist/dict/array/dict/key").select { |key| key.text == "MacAddress" }.map do |key|
+          key.next_element.text
+        end.tap do |values|
+          assert_equal 2, values.size
+        end
+      end
+    end
+
+    assert_equal 4, addresses.uniq.size
+    addresses.each { |address| assert_match(/\A[0-9A-F][26AE](?::[0-9A-F]{2}){5}\z/, address) }
+    assert_equal original, Digest::SHA256.file(archive).hexdigest
+  end
+
+  def test_adds_loopback_forward_to_emulated_adapter
+    @preparation.with_prepared_bundle(build_box(network: true), name: "kitchen-test", ssh_forward_port: 23221) do
+      command = @commands.find { |args| args[2] == "Network.1.PortForward.0" }
+      assert_equal ["-insert", "Network.1.PortForward.0", "-json"], command[1..3]
+      assert_equal({ "Protocol" => "TCP", "HostAddress" => "127.0.0.1", "HostPort" => 23221,
+                     "GuestAddress" => "", "GuestPort" => 22 }, JSON.parse(command[4]))
+    end
+  end
+
+  def test_requires_emulated_adapter_for_forwarding
+    error = assert_raises(Kitchen::ActionFailed) do
+      @preparation.with_prepared_bundle(build_box, name: "kitchen-test", ssh_forward_port: 23221) { flunk }
+    end
+    assert_match(/requires a QEMU box with an Emulated VLAN adapter/, error.message)
+  end
+
   def test_requires_exactly_one_bundle
     [[], %w[one.utm two.utm]].each do |bundles|
       archive = build_box(bundles: bundles)
@@ -56,9 +92,16 @@ class BoxPreparationSpec < Minitest::Test
 
   private
 
-  def build_box(architecture: @architecture, bundles: ["box.utm"])
+  def build_box(architecture: @architecture, bundles: ["box.utm"], network: false)
     fixture = Dir.mktmpdir("fixture-", @directory)
     File.write(File.join(fixture, "metadata.json"), JSON.generate(provider: "utm", architecture: architecture))
+    if network
+      adapters = %w[Shared Emulated].map do |mode|
+        "<dict><key>Mode</key><string>#{mode}</string><key>MacAddress</key>" \
+          "<string>00:11:22:33:44:55</string><key>PortForward</key><array/></dict>"
+      end
+      network_config = "<key>Network</key><array>#{adapters.join}</array>"
+    end
     bundles.each do |name|
       bundle = File.join(fixture, name)
       FileUtils.mkdir_p(bundle)
@@ -67,7 +110,10 @@ class BoxPreparationSpec < Minitest::Test
         <plist version="1.0"><dict><key>Information</key><dict>
         <key>Name</key><string>original</string>
         <key>UUID</key><string>original</string>
-        </dict></dict></plist>
+        </dict>
+        <key>Backend</key><string>QEMU</string>
+        #{network_config}
+        </dict></plist>
       PLIST
     end
     archive = "#{fixture}.box"
@@ -76,12 +122,25 @@ class BoxPreparationSpec < Minitest::Test
   end
 
   def run_command(*args, timeout: nil)
+    @commands << args
     if args.first == "/usr/bin/plutil" && !RUBY_PLATFORM.include?("darwin")
+      return File.read(args.last) if args[1] == "-convert"
+      return if args[1] == "-insert"
+
       _, _, key, _, value, path = args
-      field = key.delete_prefix("Information.")
-      config = File.read(path)
-      File.write(path, config.sub("<key>#{field}</key><string>original</string>",
-                                  "<key>#{field}</key><string>#{value}</string>"))
+      config = REXML::Document.new(File.read(path))
+      element = if key.start_with?("Network.")
+                  adapters = config.elements.to_a("plist/dict/array/dict")
+                  adapters.fetch(key.split(".")[1].to_i).elements.to_a("key").find do |field|
+                    field.text == "MacAddress"
+                  end.next_element
+                else
+                  config.elements.to_a("plist/dict/dict/key").find do |field|
+                    field.text == key.delete_prefix("Information.")
+                  end.next_element
+                end
+      element.text = value
+      File.open(path, "w") { |file| config.write(file) }
       return
     end
 
