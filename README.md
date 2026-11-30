@@ -85,7 +85,7 @@ platforms:
 
 ### Synced folders
 
-A QEMU Linux guest can mount one host directory through VirtFS. The guest needs the QEMU guest agent, 9p kernel support and the usual Linux mount utilities. Kitchen mounts the share at the requested absolute guest path. `driver.ip_timeout` also sets how long Kitchen waits for the guest agent during the mount.
+A QEMU Linux guest can mount one host directory through VirtFS. The guest needs the QEMU guest agent, 9p kernel support and the usual Linux mount utilities. Use a dedicated, empty guest mount directory. `driver.ip_timeout` sets how long Kitchen waits for the guest agent and mount.
 
 ```yaml
 driver:

@@ -28,10 +28,14 @@ module Kitchen
       def command(*arguments, timeout: 30)
         process = Mixlib::ShellOut.new(*arguments, timeout: timeout)
         process.run_command
+        if process.error?
+          [process.stdout, process.stderr].each { |stream| stream.force_encoding(Encoding::UTF_8).scrub! }
+        end
         process.error!
         process.stdout.strip
       rescue Mixlib::ShellOut::ShellCommandFailed, Mixlib::ShellOut::CommandTimeout, SystemCallError => e
-        raise ActionFailed, "#{File.basename(arguments.first)} #{arguments[1]} failed: #{e.message}"
+        detail = e.message.dup.force_encoding(Encoding::UTF_8).scrub
+        raise ActionFailed, "#{File.basename(arguments.first)} #{arguments[1]} failed: #{detail}"
       end
 
       def utmctl(*arguments, timeout: 30)
@@ -82,6 +86,7 @@ module Kitchen
             if appPath is "" then set appPath to POSIX path of (path to application id "com.utmapp.UTM")
             using terms from application id "com.utmapp.UTM"
               tell application appPath
+                launch
                 set targetVM to virtual machine id vmID
                 if status of targetVM is not stopped then error "UTM synced folder setup requires a stopped VM"
                 update registry of targetVM with {shareTarget}

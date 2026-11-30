@@ -43,7 +43,7 @@ module Kitchen
         validate_disk_size(state, require_attached: false)
         folder = shared_folder(state)
         forward_port = validate_ssh_forward(state)
-        discovery_timeout = ip_discovery_timeout unless forward_port || config[:ssh_host]
+        discovery_timeout = ip_discovery_timeout if folder || !(forward_port || config[:ssh_host])
         vm = managed_vm(state)
         unless vm
           if state[:utm_uuid]
@@ -71,7 +71,7 @@ module Kitchen
             utmctl("start", uuid, timeout: 120)
           end
         end
-        mount_shared_folder(uuid, folder) if folder
+        mount_shared_folder(uuid, folder, discovery_timeout) if folder
         configure_endpoint(state, uuid, forward_port, discovery_timeout)
       end
 
@@ -127,7 +127,7 @@ module Kitchen
         validate_disk_size(state)
         folder = shared_folder(state)
         forward_port = validate_ssh_forward(state)
-        discovery_timeout = ip_discovery_timeout unless forward_port || config[:ssh_host]
+        discovery_timeout = ip_discovery_timeout if folder || !(forward_port || config[:ssh_host])
         halt(state)
         state.delete(:hostname)
         state.delete(:port)
@@ -142,7 +142,7 @@ module Kitchen
           utmctl("start", id, timeout: 120)
           id
         end
-        mount_shared_folder(uuid, folder) if folder
+        mount_shared_folder(uuid, folder, discovery_timeout) if folder
         configure_endpoint(state, uuid, forward_port, discovery_timeout)
       end
 
@@ -159,7 +159,7 @@ module Kitchen
         raise ActionFailed, "UTM VM #{uuid} must be running before reboot" unless status == "started"
 
         forward_port = validate_ssh_forward(state)
-        discovery_timeout = ip_discovery_timeout unless forward_port || config[:ssh_host]
+        discovery_timeout = ip_discovery_timeout if folder || !(forward_port || config[:ssh_host])
         marker = "/var/tmp/kitchen-utm-reboot-#{SecureRandom.uuid}"
         boot_id = "/proc/sys/kernel/random/boot_id"
         submit = "set -C; umask 077; cat #{boot_id} > #{marker} && " \
@@ -181,7 +181,7 @@ module Kitchen
         state.delete(:port)
         state[:port] = connection_state[:port] if connection_state.key?(:port)
         remove_reboot_marker(connection_state, marker)
-        mount_shared_folder(uuid, folder) if folder
+        mount_shared_folder(uuid, folder, discovery_timeout) if folder
       rescue Timeout::Error
         raise ActionFailed, "UTM VM #{uuid} did not confirm a new guest boot within #{timeout} seconds"
       rescue Kitchen::Transport::TransportFailed, Net::SSH::Exception, IOError, SystemCallError => e

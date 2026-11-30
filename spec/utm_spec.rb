@@ -261,8 +261,9 @@ class UtmSpec < Minitest::Test
       assert_equal "/mnt/fixtures", @state.fetch(:utm_shared_folder).fetch(:target)
       register = driver.events.index([:register_share, uuid, File.realpath(File.join(root, "data"))])
       assert_equal ["start", uuid], driver.events[register + 1]
-      assert_equal ["exec", uuid], driver.events[register + 2].first(2)
-      assert_equal ["/mnt/fixtures", "ro"], driver.events[register + 2].last(2)
+      assert_equal ["exec", uuid, "--cmd", "/bin/true"], driver.events[register + 2]
+      assert_equal ["exec", uuid], driver.events[register + 3].first(2)
+      assert_equal ["/mnt/fixtures", "ro"], driver.events[register + 3].last(2)
 
       error = assert_raises(Kitchen::ActionFailed) { SharedFolderProbe.new.create(@state) }
       assert_match(/destroy before changing driver.synced_folders/, error.message)
@@ -276,6 +277,43 @@ class UtmSpec < Minitest::Test
     driver = SharedFolderProbe.new(synced_folders: [["fixtures", "/fixtures"], ["results", "/results"]])
     assert_raises(Kitchen::ActionFailed) { driver.create(@state) }
     assert_empty driver.events
+  end
+
+  def test_rejects_retargeted_synced_folder_before_touching_vm
+    Dir.mktmpdir do |root|
+      intended = File.join(root, "intended")
+      other = File.join(root, "other")
+      FileUtils.mkdir_p([intended, other])
+      alias_path = File.join(root, "alias")
+      File.symlink(intended, alias_path)
+      driver = SharedFolderProbe.new(kitchen_root: root, ssh_host: "127.0.0.1", synced_folders: [["alias", "/fixtures"]])
+      driver.create(@state)
+
+      File.unlink(alias_path)
+      File.symlink(other, alias_path)
+      event_count = driver.events.size
+      error = assert_raises(Kitchen::ActionFailed) { driver.create(@state) }
+      assert_match(/destroy before changing driver.synced_folders/, error.message)
+      assert_equal event_count, driver.events.size
+    end
+  end
+
+  def test_validates_share_root_and_agent_timeout_before_import
+    [{ target: "//..", timeout: 1 }, { target: "/fixtures", timeout: -1 }].each do |entry|
+      driver = SharedFolderProbe.new(kitchen_root: Dir.tmpdir, ssh_host: "127.0.0.1", ip_timeout: entry[:timeout],
+                                     synced_folders: [["data", entry[:target]]])
+      assert_raises(Kitchen::ActionFailed) { driver.create(@state) }
+      assert_empty driver.events
+    end
+  end
+
+  def test_utm_command_failure_is_valid_utf8_for_kitchen_logging
+    error = assert_raises(Kitchen::ActionFailed) do
+      @driver.send(:command, "/bin/sh", "-c", "printf 'UTM isn’t ready\\377' >&2; exit 1")
+    end
+    assert_equal Encoding::UTF_8, error.message.encoding
+    assert error.message.valid_encoding?
+    assert_includes error.message, "UTM isn’t ready"
   end
 
   def test_checkpoints_disposable_disk_before_first_boot_and_reuses_it

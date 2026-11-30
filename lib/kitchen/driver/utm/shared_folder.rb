@@ -50,14 +50,28 @@ module Kitchen
         end
         return if options[:disabled]
 
+        target = target.sub(%r{\A/+}, "/")
         unless !source.empty? && !source.include?("\0") && target.start_with?("/") &&
             !target.include?("\0") && File.expand_path(target, "/") != "/"
           raise ActionFailed, "Provide a host folder and an absolute guest mount path other than /"
         end
 
         source = source.gsub("%{instance_name}", instance.name) if source.include?("%{instance_name}")
-        { source: File.expand_path(source, config[:kitchen_root]), target: File.expand_path(target, "/"),
+        source = canonical_share_path(File.expand_path(source, config[:kitchen_root]))
+        { source: source, target: File.expand_path(target, "/"),
           readonly: options.fetch(:readonly, false), create: options.fetch(:create, false) }
+      rescue SystemCallError => e
+        raise ActionFailed, "Cannot resolve UTM synced folder: #{e.message}"
+      end
+
+      def canonical_share_path(source)
+        missing = []
+        until File.exist?(source)
+          missing.unshift(File.basename(source))
+          source = File.dirname(source)
+        end
+        resolved = File.realpath(source)
+        missing.empty? ? resolved : File.join(resolved, *missing)
       end
 
       def register_shared_folder(uuid, folder)
@@ -65,29 +79,39 @@ module Kitchen
         FileUtils.mkdir_p(source) if folder.fetch(:create)
         raise ActionFailed, "Synced folder not found: #{source}" unless File.directory?(source)
 
-        update_shared_folder(uuid, File.realpath(source))
+        unless File.realpath(source) == source
+          raise ActionFailed, "Synced folder path changed during setup: #{source}"
+        end
+        update_shared_folder(uuid, source)
       rescue SystemCallError => e
         raise ActionFailed, "Cannot prepare UTM synced folder: #{e.message}"
       end
 
-      def mount_shared_folder(uuid, folder)
-        timeout = ip_discovery_timeout
+      def mount_shared_folder(uuid, folder, timeout)
         deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + timeout
         target = folder.fetch(:target)
         access = folder.fetch(:readonly) ? "ro" : "rw"
+        last_error = nil
         while (remaining = deadline - Process.clock_gettime(Process::CLOCK_MONOTONIC)).positive?
           begin
-            utmctl("exec", uuid, "--cmd", "/bin/sh", "-c", MOUNT_SHARE, "kitchen-utm", target, access,
-                   timeout: remaining)
-            return
+            utmctl("exec", uuid, "--cmd", "/bin/true", timeout: [remaining, 5].min)
           rescue ActionFailed => e
-            raise ActionFailed, "Cannot mount UTM synced folder at #{target}: #{e.message}" unless
-              e.message.include?("The QEMU guest agent is not running or not installed on the guest.")
+            last_error = e.message
+          else
+            remaining = deadline - Process.clock_gettime(Process::CLOCK_MONOTONIC)
+            if remaining.positive?
+              utmctl("exec", uuid, "--cmd", "/bin/sh", "-c", MOUNT_SHARE, "kitchen-utm", target, access,
+                     timeout: remaining)
+              return
+            end
           end
           remaining = deadline - Process.clock_gettime(Process::CLOCK_MONOTONIC)
           sleep [remaining, 1].min if remaining.positive?
         end
-        raise ActionFailed, "Cannot mount UTM synced folder at #{target}: guest agent unavailable after #{timeout} seconds"
+        message = "Guest agent unavailable after #{timeout} seconds"
+        raise ActionFailed, [message, last_error].compact.join(". ")
+      rescue ActionFailed => e
+        raise ActionFailed, "Cannot mount UTM synced folder at #{target}: #{e.message}"
       end
     end
   end
