@@ -29,9 +29,11 @@ suites:
   - name: default
 ```
 
-Run `kitchen create`, `kitchen login` and `kitchen destroy`. Use `kitchen converge` with a provisioner configured for your project. Set `driver.ssh_host` and optionally `driver.ssh_port` for a known reachable endpoint. Set `driver.utmctl` if UTM is installed elsewhere.
+Run `kitchen create`, `kitchen login` and `kitchen destroy`. Use `kitchen converge` with a provisioner configured for your project. Set `driver.ssh_host` and optionally `driver.ssh_port` for a known reachable endpoint. For a separate UTM installation, set `driver.utmctl` to its executable or a symlink to it. An executable wrapper outside an app bundle uses the default UTM app for AppleScript.
 
 For a retained manifest, set `driver.box_manifest` and replace the local path with a map containing the exact box `name` and `version`. Kitchen selects and verifies the native UTM archive using its shared box cache.
+
+With a Test Kitchen version that supports live driver status, run `kitchen list --live` to see the UTM state for instances in the current project. The driver queries UTM by the recorded VM UUID, so a renamed VM still appears. An unavailable or invalid UTM inventory reports an unknown status.
 
 For guest-agent discovery, `driver.ip_timeout` sets the deadline for finding a reported IPv4 address whose SSH port accepts a TCP connection from the Mac. Set `driver.ssh_port` or the SSH transport's `port` for a non-default SSH port. Kitchen's SSH transport handles authentication and connection retries.
 
