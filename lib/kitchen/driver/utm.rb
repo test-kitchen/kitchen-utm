@@ -1,5 +1,6 @@
 require "ipaddr"
 require "securerandom"
+require "time"
 require "kitchen"
 require "kitchen/box/source"
 require "kitchen/state_file"
@@ -57,7 +58,29 @@ module Kitchen
         %i[utm_uuid utm_name hostname port].each { |key| state.delete(key) }
       end
 
+      def status(state)
+        uuid = state[:utm_uuid]
+        unless uuid || state[:utm_name]
+          return status_report(false, "not_created", "No managed UTM VM is recorded for this instance")
+        end
+
+        vm = managed_vm(state)
+        unless vm
+          return status_report(false, "not_created", "UTM has no matching managed VM", uuid)
+        end
+
+        id, vm_state = vm
+        status_report(vm_state == "started", vm_state, "UTM reports the VM as #{vm_state}", id)
+      rescue ActionFailed => e
+        status_report(nil, "unknown", e.message, uuid)
+      end
+
       private
+
+      def status_report(live, state, message, uuid = nil)
+        { live: live, state: state, source: "driver", resource_id: uuid,
+          message: message, checked_at: Time.now.utc.iso8601 }
+      end
 
       def prepare_identity(state)
         return if state[:utm_name]
