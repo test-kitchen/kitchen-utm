@@ -20,9 +20,12 @@ module Kitchen
       default_config :ssh_host
       default_config :ssh_port
       default_config :ssh_forward_port
+      default_config :cpus
+      default_config :memory
       default_config :ip_timeout, 180
 
       def create(state)
+        validate_sizing
         forward_port = validate_ssh_forward(state)
         vm = managed_vm(state)
         unless vm
@@ -62,6 +65,15 @@ module Kitchen
       end
 
       private
+
+      def validate_sizing
+        %i[cpus memory].each do |setting|
+          value = config[setting]
+          next if value.nil? || (value.is_a?(Integer) && value.positive?)
+
+          raise ActionFailed, "driver.#{setting} must be a positive integer"
+        end
+      end
 
       def validate_ssh_forward(state)
         port = config[:ssh_forward_port]
@@ -108,7 +120,9 @@ module Kitchen
       end
 
       def import_box(source, name)
-        UtmBoxPreparation.new(method(:command)).with_prepared_bundle(source, name: name, ssh_forward_port: config[:ssh_forward_port]) do |bundle|
+        preparation = UtmBoxPreparation.new(method(:command))
+        preparation.with_prepared_bundle(source, name: name, ssh_forward_port: config[:ssh_forward_port],
+                                         cpus: config[:cpus], memory: config[:memory]) do |bundle|
           import_vm(bundle)
         end
       end

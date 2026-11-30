@@ -97,6 +97,20 @@ class BoxPreparationSpec < Minitest::Test
     end
   end
 
+  def test_applies_only_requested_sizing
+    @preparation.with_prepared_bundle(build_box, name: "kitchen-test", cpus: 3) do
+      sizing = @commands.select { |args| args.first == "/usr/bin/plutil" && args[3] == "-integer" }
+      assert_equal [["System.CPUCount", "-integer", "3"]], sizing.map { |args| args[2..4] }
+    end
+  end
+
+  def test_applies_memory_in_mebibytes
+    @preparation.with_prepared_bundle(build_box, name: "kitchen-test", memory: 1536) do
+      sizing = @commands.select { |args| args.first == "/usr/bin/plutil" && args[3] == "-integer" }
+      assert_equal [["System.MemorySize", "-integer", "1536"]], sizing.map { |args| args[2..4] }
+    end
+  end
+
   def test_requires_exactly_one_bundle
     [[], %w[one.utm two.utm]].each do |bundles|
       archive = build_box(bundles: bundles)
@@ -134,6 +148,7 @@ class BoxPreparationSpec < Minitest::Test
         <key>UUID</key><string>original</string>
         </dict>
         <key>Backend</key><string>QEMU</string>
+        <key>System</key><dict><key>CPUCount</key><integer>2</integer><key>MemorySize</key><integer>2048</integer></dict>
         #{network_config}
         </dict></plist>
       PLIST
@@ -148,6 +163,7 @@ class BoxPreparationSpec < Minitest::Test
     if args.first == "/usr/bin/plutil" && !RUBY_PLATFORM.include?("darwin")
       return File.read(args.last) if args[1] == "-convert"
       return if args[1] == "-insert"
+      return if args[3] == "-integer"
 
       _, _, key, _, value, path = args
       config = REXML::Document.new(File.read(path))

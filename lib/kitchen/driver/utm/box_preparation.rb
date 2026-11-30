@@ -13,7 +13,7 @@ module Kitchen
         @command = command
       end
 
-      def with_prepared_bundle(source, name:, ssh_forward_port: nil)
+      def with_prepared_bundle(source, name:, ssh_forward_port: nil, cpus: nil, memory: nil)
         unless File.file?(source) && File.extname(source) == ".box"
           raise Kitchen::ActionFailed, "driver.box must resolve to a readable Vagrant .box archive"
         end
@@ -37,6 +37,7 @@ module Kitchen
 
           @command.call("/usr/bin/plutil", "-replace", "Information.Name", "-string", name, plist)
           @command.call("/usr/bin/plutil", "-replace", "Information.UUID", "-string", SecureRandom.uuid.upcase, plist)
+          apply_sizing(plist, cpus, memory)
           prepare_network(plist, ssh_forward_port)
           yield bundle
         end
@@ -45,6 +46,12 @@ module Kitchen
       end
 
       private
+
+      def apply_sizing(plist, cpus, memory)
+        { "System.CPUCount" => cpus, "System.MemorySize" => memory }.each do |key, value|
+          @command.call("/usr/bin/plutil", "-replace", key, "-integer", value.to_s, plist) if value
+        end
+      end
 
       def prepare_network(plist, ssh_forward_port)
         xml = @command.call("/usr/bin/plutil", "-convert", "xml1", "-o", "-", plist)

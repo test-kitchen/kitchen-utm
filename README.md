@@ -33,6 +33,18 @@ Run `kitchen create`, `kitchen login` and `kitchen destroy`. Use `kitchen conver
 
 For a retained manifest, set `driver.box_manifest` and replace the local path with a map containing the exact box `name` and `version`. Kitchen selects and verifies the native UTM archive using its shared box cache.
 
+### VM sizing
+
+Set `driver.cpus` and `driver.memory` to override the box's CPU count and RAM in MiB. Both settings accept positive integers and can be set per platform or suite. Omitted values retain the box defaults. Destroy and recreate an existing VM to apply new settings.
+
+```yaml
+platforms:
+  - name: almalinux-10
+    driver:
+      cpus: 2
+      memory: 1536
+```
+
 ### SSH over a forwarded port
 
 For a QEMU box with an Emulated VLAN network adapter, set `driver.ssh_forward_port` to forward a local TCP port on `127.0.0.1` to guest port 22. Kitchen uses that endpoint without guest-agent IP discovery. Use a distinct, available port for each concurrently running instance.
