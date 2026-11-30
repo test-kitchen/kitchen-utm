@@ -69,6 +69,8 @@ module Kitchen
         resolved[%r{\A(.+\.app)/Contents/MacOS/[^/]+\z}, 1].to_s
       rescue Errno::ENOENT
         tool[%r{\A(.+\.app)/Contents/MacOS/[^/]+\z}, 1].to_s
+      rescue SystemCallError => e
+        raise ActionFailed, "Could not resolve the configured utmctl path: #{e.message}"
       end
 
       def import_vm(bundle)

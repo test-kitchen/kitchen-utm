@@ -73,6 +73,14 @@ class UtmLiveStatusSpec < Minitest::Test
     assert_equal [false, "not_created", UUID], @driver.status(@state).values_at(:live, :state, :resource_id)
   end
 
+  def test_unresolvable_cli_path_reports_unknown
+    driver = FakeUtm.new(utmctl: "/bin/sh/utmctl")
+    report = driver.status(@state)
+    assert_equal [nil, "unknown", UUID], report.values_at(:live, :state, :resource_id)
+    assert_match(/Could not resolve the configured utmctl path/, report[:message])
+    assert_empty driver.queries
+  end
+
   def test_failed_or_invalid_inventory_is_unknown
     ["", "{}", JSON.generate([[OTHER_UUID, "unavailable", "unrelated"]]),
      JSON.generate([[OTHER_UUID, "started", "one"], [OTHER_UUID.upcase, "stopped", "duplicate"]]),
