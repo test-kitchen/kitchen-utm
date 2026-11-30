@@ -1,5 +1,6 @@
 require "ipaddr"
 require "securerandom"
+require "shellwords"
 require "socket"
 require "timeout"
 require "kitchen"
@@ -126,21 +127,31 @@ module Kitchen
         end
 
         uuid, status = require_managed_power_vm(state)
-        unless status == "started" && state[:hostname]
-          raise ActionFailed, "UTM VM #{uuid} must be running with a recorded SSH endpoint before reboot"
-        end
+        raise ActionFailed, "UTM VM #{uuid} must be running before reboot" unless status == "started"
 
+        forward_port = validate_ssh_forward(state)
+        discovery_timeout = ip_discovery_timeout unless forward_port || config[:ssh_host]
         marker = "/var/tmp/kitchen-utm-reboot-#{SecureRandom.uuid}"
         boot_id = "/proc/sys/kernel/random/boot_id"
         submit = "set -C; umask 077; cat #{boot_id} > #{marker} && " \
           "(sudo -n systemd-run --on-active=3s /usr/bin/systemctl reboot || { rm -- #{marker}; exit 1; })"
         verify = "test -s #{marker} && current_boot=$(cat #{boot_id}) && previous_boot=$(cat #{marker}) && " \
-          "test -n \"$current_boot\" && test \"$current_boot\" != \"$previous_boot\" && rm -- #{marker}"
+          "test -n \"$current_boot\" && test \"$current_boot\" != \"$previous_boot\""
 
-        Timeout.timeout(timeout) do
-          execute_guest_command(state, submit)
-          wait_for_reboot(state, verify)
+        resolve_endpoint = lambda do
+          connection_state = state.except(:hostname, :port)
+          configure_endpoint(connection_state, uuid, forward_port, discovery_timeout)
+          connection_state
         end
+        deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + timeout
+        connection_state = Timeout.timeout(timeout) do
+          execute_guest_command(resolve_endpoint.call, submit, deadline)
+          wait_for_reboot(verify, deadline, &resolve_endpoint)
+        end
+        state[:hostname] = connection_state.fetch(:hostname)
+        state.delete(:port)
+        state[:port] = connection_state[:port] if connection_state.key?(:port)
+        remove_reboot_marker(connection_state, marker)
       rescue Timeout::Error
         raise ActionFailed, "UTM VM #{uuid} did not confirm a new guest boot within #{timeout} seconds"
       rescue Kitchen::Transport::TransportFailed, Net::SSH::Exception, IOError, SystemCallError => e
@@ -149,23 +160,39 @@ module Kitchen
 
       private
 
-      def execute_guest_command(state, command)
+      def execute_guest_command(state, command, deadline)
         transport = instance.transport
-        transport.connection(state).execute(command)
+        transport.connection(state).execute("/bin/sh -c #{Shellwords.escape(command)}")
       ensure
-        transport&.cleanup!
+        cleanup_guest_connection(transport, deadline) if transport
       end
 
-      def wait_for_reboot(state, command)
+      def cleanup_guest_connection(transport, deadline)
+        remaining = deadline - Process.clock_gettime(Process::CLOCK_MONOTONIC)
+        Timeout.timeout(remaining) { transport.cleanup! } if remaining.positive?
+      rescue Timeout::Error, Kitchen::Transport::TransportFailed, Net::SSH::Exception, IOError, SystemCallError
+        nil
+      end
+
+      def wait_for_reboot(command, deadline)
         loop do
           sleep 2
           begin
-            execute_guest_command(state, command)
-            return
-          rescue Kitchen::Transport::TransportFailed, Net::SSH::Exception, IOError, SystemCallError
+            state = yield
+            execute_guest_command(state, command, deadline)
+            return state
+          rescue ActionFailed, Kitchen::Transport::TransportFailed, Net::SSH::Exception, IOError, SystemCallError
             # SSH may disconnect before the guest has booted.
           end
         end
+      end
+
+      def remove_reboot_marker(state, marker)
+        deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + 2
+        Timeout.timeout(2) { execute_guest_command(state, "rm -f -- #{marker}", deadline) }
+        nil
+      rescue Timeout::Error, Kitchen::Transport::TransportFailed, Net::SSH::Exception, IOError, SystemCallError
+        nil
       end
 
       def configure_endpoint(state, uuid, forward_port, discovery_timeout)
