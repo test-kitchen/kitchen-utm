@@ -115,12 +115,16 @@ class UtmSpec < Minitest::Test
   end
 
   class NetworkModeProbe < FakeUtm
+    def bridge_interfaces
+      %w[en12 en14]
+    end
+
     attr_accessor :network_valid
 
     private
 
-    def verify_host_only_network(uuid)
-      @events << [:verify_host_only_network, uuid]
+    def verify_configured_network(uuid)
+      @events << [:verify_configured_network, uuid]
       raise Kitchen::ActionFailed, "unexpected network" if network_valid == false
     end
   end
@@ -383,8 +387,41 @@ class UtmSpec < Minitest::Test
     driver = NetworkModeProbe.new(network_mode: "host-only", ssh_host: "127.0.0.1")
     driver.network_valid = false
     assert_raises(Kitchen::ActionFailed) { driver.create(@state) }
-    assert_includes driver.events, [:verify_host_only_network, @state[:utm_uuid]]
+    assert_includes driver.events, [:verify_configured_network, @state[:utm_uuid]]
     refute driver.events.any? { |event| event.first == "start" }
+  end
+
+  def test_bridged_requires_an_explicit_eligible_interface
+    [nil, "", false, "en99"].each do |interface|
+      driver = NetworkModeProbe.new(network_mode: "bridged", bridge_interface: interface)
+      error = assert_raises(Kitchen::ActionFailed) { driver.create(@state) }
+      assert_match(/driver.bridge_interface/, error.message)
+      assert_empty driver.events
+    end
+  end
+
+  def test_bridged_checkpoints_the_interface_and_rejects_changes
+    driver = NetworkModeProbe.new(network_mode: "bridged", bridge_interface: "en12", ssh_host: "192.0.2.2")
+    driver.create(@state)
+    assert_equal "en12", driver.events.first.last[:utm_bridge_interface]
+    assert_equal [[:verify_configured_network, @state[:utm_uuid]], ["start", @state[:utm_uuid]]], driver.events.last(2)
+
+    error = assert_raises(Kitchen::ActionFailed) do
+      NetworkModeProbe.new(network_mode: "bridged", bridge_interface: "en14").create(@state)
+    end
+    assert_match(/destroy before changing driver.bridge_interface/, error.message)
+    driver.destroy(@state)
+    refute @state.key?(:utm_bridge_interface)
+  end
+
+  def test_bridge_interface_is_only_for_bridged_mode_and_cannot_use_loopback_forwarding
+    cases = [{ bridge_interface: "en12" },
+             { network_mode: "bridged", bridge_interface: "en12", ssh_forward_port: 23221 }]
+    cases.each do |options|
+      driver = NetworkModeProbe.new(options)
+      assert_raises(Kitchen::ActionFailed) { driver.create(@state) }
+      assert_empty driver.events
+    end
   end
 
   def test_host_only_rejects_ssh_forwarding_before_creating_vm

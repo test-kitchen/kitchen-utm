@@ -159,11 +159,23 @@ module Kitchen
         command("/usr/bin/osascript", "-e", script, uuid, source, utm_app_path)
       end
 
-      def verify_host_only_network(uuid)
+      def bridge_interfaces
+        require_relative "bridge_interfaces"
+        UtmBridgeInterfaces.list
+      rescue LoadError => e
+        raise ActionFailed, "Cannot list macOS vmnet bridge interfaces: #{e.message}"
+      end
+
+      def verify_configured_network(uuid)
+        network_mode = config[:network_mode]
+        return if network_mode == "inherit"
+
         script = <<~APPLESCRIPT
           on run argv
             set vmID to item 1 of argv
             set appPath to item 2 of argv
+            set expectedMode to item 3 of argv
+            set expectedInterface to item 4 of argv
             if appPath is "" then set appPath to POSIX path of (path to application id "com.utmapp.UTM")
             using terms from application id "com.utmapp.UTM"
               tell application appPath
@@ -174,16 +186,25 @@ module Kitchen
                 set adapters to get network interfaces of vmConfig
                 if (count of adapters) is not 1 then return false
                 set adapter to first item of adapters
-                if mode of adapter is not host or isolate from host of adapter then return false
+                if isolate from host of adapter then return false
+                if expectedMode is "bridged" then
+                  if mode of adapter is not bridged then return false
+                  considering case
+                    if host interface of adapter is not expectedInterface then return false
+                  end considering
+                  if (count of port forwards of adapter) is not 0 then return false
+                else if mode of adapter is not host then
+                  return false
+                end if
                 set customArguments to get qemu additional arguments of vmConfig
                 return (count of customArguments) is 0
               end tell
             end using terms from
           end run
         APPLESCRIPT
-        return if command("/usr/bin/osascript", "-e", script, uuid, utm_app_path) == "true"
+        return if command("/usr/bin/osascript", "-e", script, uuid, utm_app_path, network_mode, config[:bridge_interface].to_s) == "true"
 
-        raise ActionFailed, "UTM VM #{uuid} no longer has the expected host-only configuration. Run kitchen destroy before recreating it."
+        raise ActionFailed, "UTM VM #{uuid} no longer has the expected #{network_mode} configuration. Run kitchen destroy before recreating it."
       end
 
       def ensure_boot_iso(uuid, path)

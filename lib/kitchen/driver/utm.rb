@@ -30,6 +30,7 @@ module Kitchen
       default_config :ssh_port
       default_config :ssh_forward_port
       default_config :network_mode, "inherit"
+      default_config :bridge_interface
       default_config :cpus
       default_config :memory
       default_config :headless, false
@@ -77,12 +78,12 @@ module Kitchen
             check_forward_port(forward_port) if forward_port && status == "stopped"
             ensure_boot_iso(uuid, boot_iso) if boot_iso
             register_shared_folder(uuid, folder) if folder && status == "stopped"
-            verify_host_only_network(uuid) if config[:network_mode] == "host-only"
+            verify_configured_network(uuid)
             utmctl("start", uuid, timeout: 120)
           end
         else
           with_start_lock { ensure_boot_iso(uuid, boot_iso) } if boot_iso
-          verify_host_only_network(uuid) if config[:network_mode] == "host-only"
+          verify_configured_network(uuid)
         end
         mount_shared_folder(uuid, folder, discovery_timeout) if folder
         configure_endpoint(state, uuid, forward_port, discovery_timeout)
@@ -98,7 +99,7 @@ module Kitchen
           destroy_vm(state)
         end
         release_box_source(state)
-        %i[utm_uuid utm_name utm_ssh_forward_port utm_network_mode utm_headless hostname port].each { |key| state.delete(key) }
+        %i[utm_uuid utm_name utm_ssh_forward_port utm_network_mode utm_bridge_interface utm_headless hostname port].each { |key| state.delete(key) }
         %i[utm_disk_size_mib utm_disk_attachment_started utm_blank_disk_id utm_shared_folder utm_boot_iso].each { |key| state.delete(key) }
       end
 
@@ -206,7 +207,7 @@ module Kitchen
           ensure_boot_iso(id, boot_iso) if boot_iso
           update_vm_sizing(id, cpus: config[:cpus], memory: config[:memory])
           register_shared_folder(id, folder) if folder
-          verify_host_only_network(id) if config[:network_mode] == "host-only"
+          verify_configured_network(id)
           utmctl("start", id, timeout: 120)
           id
         end
@@ -226,7 +227,7 @@ module Kitchen
 
         uuid, status = require_managed_power_vm(state)
         raise ActionFailed, "UTM VM #{uuid} must be running before reboot" unless status == "started"
-        verify_host_only_network(uuid) if config[:network_mode] == "host-only"
+        verify_configured_network(uuid)
 
         forward_port = validate_ssh_forward(state)
         discover_endpoint = !(forward_port || config[:ssh_host])
@@ -336,7 +337,7 @@ module Kitchen
       def change_suspend_state(state, command, from:, to:)
         with_start_lock do
           uuid, status = require_managed_power_vm(state)
-          verify_host_only_network(uuid) if command == "start" && config[:network_mode] == "host-only"
+          verify_configured_network(uuid) if command == "start"
           return if status == to
 
           unless status == from
@@ -392,15 +393,32 @@ module Kitchen
 
       def validate_network_mode(state)
         mode = config[:network_mode]
-        unless %w[inherit host-only].include?(mode)
-          raise ActionFailed, "driver.network_mode must be inherit or host-only"
+        interface = config[:bridge_interface]
+        unless %w[inherit host-only bridged].include?(mode)
+          raise ActionFailed, "driver.network_mode must be inherit, host-only or bridged"
         end
-        if mode == "host-only" && config[:ssh_forward_port]
-          raise ActionFailed, "driver.network_mode host-only cannot be combined with driver.ssh_forward_port"
+        if mode != "inherit" && config[:ssh_forward_port]
+          raise ActionFailed, "driver.network_mode #{mode} cannot be combined with driver.ssh_forward_port"
         end
-        if (state[:utm_name] || state[:utm_uuid]) && mode != state.fetch(:utm_network_mode, "inherit")
-          raise ActionFailed, "Run kitchen destroy before changing driver.network_mode"
+        if mode != "bridged" && !interface.nil?
+          raise ActionFailed, "driver.bridge_interface requires driver.network_mode bridged"
         end
+        if state[:utm_name] || state[:utm_uuid]
+          if mode != state.fetch(:utm_network_mode, "inherit")
+            raise ActionFailed, "Run kitchen destroy before changing driver.network_mode"
+          end
+          if interface != state[:utm_bridge_interface]
+            raise ActionFailed, "Run kitchen destroy before changing driver.bridge_interface"
+          end
+        end
+        return unless mode == "bridged"
+
+        unless interface.is_a?(String) && !interface.empty?
+          raise ActionFailed, "driver.bridge_interface must name an explicit macOS bridge interface"
+        end
+        return if bridge_interfaces.include?(interface)
+
+        raise ActionFailed, "driver.bridge_interface #{interface.inspect} is unavailable for macOS vmnet bridging"
       end
 
       def validate_headless(state)
@@ -522,6 +540,7 @@ module Kitchen
         state[:utm_name] = "kitchen-#{SecureRandom.uuid}"
         state[:utm_ssh_forward_port] = forward_port if forward_port
         state[:utm_network_mode] = config[:network_mode] if config[:network_mode] != "inherit"
+        state[:utm_bridge_interface] = config[:bridge_interface] if config[:network_mode] == "bridged"
         state[:utm_headless] = true if config[:headless]
         state[:utm_disk_size_mib] = config[:disk_size_mib] if config[:disk_size_mib]
         state[:utm_shared_folder] = folder if folder
@@ -552,7 +571,7 @@ module Kitchen
         preparation = UtmBoxPreparation.new(method(:command))
         preparation.with_prepared_bundle(source, name: name, ssh_forward_port: config[:ssh_forward_port],
                                          cpus: config[:cpus], memory: config[:memory], headless: config[:headless],
-                                         network_mode: config[:network_mode],
+                                         network_mode: config[:network_mode], bridge_interface: config[:bridge_interface],
                                          shared_folder_readonly: folder&.fetch(:readonly)) do |bundle|
           import_vm(bundle)
         end
