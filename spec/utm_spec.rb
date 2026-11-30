@@ -267,6 +267,11 @@ class UtmSpec < Minitest::Test
     driver.fail_attachment = true
     assert_raises(Kitchen::ActionFailed) { driver.create(@state) }
 
+    stale_state = @state.except(:utm_disk_attachment_started)
+    error = assert_raises(Kitchen::ActionFailed) { driver.create(stale_state) }
+    assert_match(/attachment was interrupted/, error.message)
+    assert_equal true, stale_state[:utm_disk_attachment_started]
+
     %i[create reload resume reboot].each do |action|
       error = assert_raises(Kitchen::ActionFailed) { driver.public_send(action, @state) }
       assert_match(/attachment was interrupted/, error.message)

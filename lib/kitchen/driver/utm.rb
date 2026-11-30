@@ -295,7 +295,7 @@ module Kitchen
         unless size.nil? || (size.is_a?(Integer) && size.positive?)
           raise ActionFailed, "driver.disk_size_mib must be a positive integer in MiB"
         end
-        if state[:utm_disk_attachment_started]
+        if require_attached && state[:utm_disk_attachment_started]
           raise ActionFailed, "UTM disk attachment was interrupted. Run kitchen destroy before recreating it."
         end
         if (state[:utm_name] || state[:utm_uuid]) && size != state[:utm_disk_size_mib]
@@ -316,6 +316,11 @@ module Kitchen
             raise ActionFailed, "The saved UTM VM changed before attaching the Kitchen disk. Retry kitchen create."
           end
           validate_disk_size(saved, require_attached: false)
+          if saved[:utm_disk_attachment_started]
+            state[:utm_disk_attachment_started] = true
+            raise ActionFailed, "UTM disk attachment was interrupted. Run kitchen destroy before recreating it."
+          end
+          state.delete(:utm_disk_attachment_started)
           if saved[:utm_blank_disk_id]
             state[:utm_blank_disk_id] = saved[:utm_blank_disk_id]
             return
