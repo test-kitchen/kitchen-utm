@@ -65,6 +65,24 @@ class UtmSpec < Minitest::Test
     end
   end
 
+  class DiskProbe < FakeUtm
+    attr_accessor :fail_attachment
+
+    private
+
+    def state_file
+      latest = @events.reverse.find { |event| event.first == :checkpoint }
+      Struct.new(:read).new(latest.last)
+    end
+
+    def attach_blank_disk(uuid, size)
+      @events << [:attach_blank_disk, uuid, size, disk_attachment(uuid).read]
+      raise Kitchen::ActionFailed, "simulated attachment failure" if fail_attachment
+
+      "test-drive"
+    end
+  end
+
   class ReadinessProbe < FakeUtm
     attr_accessor :address_reports
     attr_reader :probes
@@ -232,6 +250,48 @@ class UtmSpec < Minitest::Test
     refute @state.key?(:utm_headless)
   end
 
+  def test_checkpoints_disposable_disk_before_first_boot_and_reuses_it
+    Dir.mktmpdir do |root|
+      driver = DiskProbe.new(kitchen_root: root, disk_size_mib: 48, ssh_host: "127.0.0.1")
+      driver.create(@state)
+
+      attach_index = driver.events.index { |event| event.first == :attach_blank_disk }
+      assert_equal({ size_mib: 48, drive_id: nil }, driver.events[attach_index].last)
+      assert_equal "test-drive", driver.events[attach_index + 1].last[:utm_blank_disk_id]
+      assert_equal "start", driver.events[attach_index + 2].first
+      stale_state = driver.events[attach_index - 1].last.dup
+      driver.create(stale_state)
+      assert_equal "test-drive", stale_state[:utm_blank_disk_id]
+      assert_equal 1, driver.events.count { |event| event.first == :attach_blank_disk }
+      assert_raises(Kitchen::ActionFailed) { DiskProbe.new(disk_size_mib: 64).create(@state) }
+
+      driver.destroy(@state)
+      refute @state.key?(:utm_blank_disk_id)
+      refute @state.key?(:utm_disk_size_mib)
+      assert_empty Dir.glob(File.join(root, ".kitchen", "utm-disks", "*"))
+    end
+  end
+
+  def test_interrupted_attachment_cannot_add_another_disk_or_boot
+    Dir.mktmpdir do |root|
+      driver = DiskProbe.new(kitchen_root: root, disk_size_mib: 48, ssh_host: "127.0.0.1")
+      driver.fail_attachment = true
+      assert_raises(Kitchen::ActionFailed) { driver.create(@state) }
+
+      stale_state = @state.dup
+      changed_driver = DiskProbe.new(kitchen_root: root, disk_size_mib: 64, ssh_host: "127.0.0.1")
+      assert_raises(Kitchen::ActionFailed) { changed_driver.create(stale_state) }
+      driver.send(:checkpoint, stale_state)
+
+      %i[create reload resume reboot].each do |action|
+        error = assert_raises(Kitchen::ActionFailed) { driver.public_send(action, stale_state) }
+        assert_match(/attachment was interrupted/, error.message)
+      end
+      assert_equal 1, driver.events.count { |event| event.first == :attach_blank_disk }
+      refute driver.events.any? { |event| event.first == "start" }
+    end
+  end
+
   def test_rejects_changed_headless_mode_before_powering_on_existing_vm
     driver = FakeUtm.new(headless: true)
     state = { utm_uuid: "ab2900f1-9f65-4091-83ac-f86601e01773" }
@@ -250,6 +310,16 @@ class UtmSpec < Minitest::Test
       assert_empty driver.events
       assert_empty @state
     end
+  end
+
+  def test_rejects_disk_byte_size_overflow_before_creating_vm
+    driver = FakeUtm.new(disk_size_mib: Kitchen::Driver::Utm::MAX_DISK_SIZE_MIB + 1)
+
+    error = assert_raises(Kitchen::ActionFailed) { driver.create(@state) }
+
+    assert_match(/driver\.disk_size_mib must be an integer/, error.message)
+    assert_empty driver.events
+    assert_empty @state
   end
 
   def test_start_holds_shared_lock_and_failure_releases_it

@@ -49,6 +49,12 @@ platforms:
       memory: 1536
 ```
 
+### Additional test disk
+
+Set `driver.disk_size_mib` to attach one unformatted VirtIO disk to a QEMU VM before its first boot. Use a positive integer in MiB. A stopped VM gets a disk created by UTM inside its own bundle. The box's existing drives stay attached. Kitchen destroys the test disk with the VM.
+
+Destroy and recreate to add the disk to an existing instance or change its size. If Kitchen reports an interrupted attachment, destroy the instance before retrying.
+
 ### Headless QEMU guests
 
 Set `driver.headless: true` to run a QEMU guest without a display window. Kitchen removes display devices and built-in serial terminals from the prepared VM. Other serial devices, such as pseudo-TTYs, remain available. UTM must stay open while the guest runs.
