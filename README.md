@@ -35,6 +35,41 @@ For a retained manifest, set `driver.box_manifest` and replace the local path wi
 
 For guest-agent discovery, `driver.ip_timeout` sets the deadline for finding a reported IPv4 address whose SSH port accepts a TCP connection from the Mac. Set `driver.ssh_port` or the SSH transport's `port` for a non-default SSH port. Kitchen's SSH transport handles authentication and connection retries.
 
+### Package a prepared VM for local reuse
+
+Shut down a VM you prepared as a template. The export copies the guest disks and settings, including any credentials, host-specific forwards and shared paths you left in the VM. Review those before sharing the box or running multiple copies.
+
+Set `VM_UUID` to the stopped VM's ID from `/Applications/UTM.app/Contents/MacOS/utmctl list`. This example uses an arm64 box. Set `BOX_ARCH=amd64` for an Intel box.
+
+```sh
+(
+  set -eu
+  test ! -e prepared.box && test ! -L prepared.box || exit 1
+  staging=$(mktemp -d "$PWD/utm-package.XXXXXXXX")
+  trap 'rm -rf -- "$staging"' EXIT
+
+  osascript - "$VM_UUID" "$staging/box.utm" <<'APPLESCRIPT'
+on run argv
+  set vmID to item 1 of argv
+  set destination to POSIX file (item 2 of argv)
+  tell application id "com.utmapp.UTM"
+    set targetVM to virtual machine id vmID
+    if status of targetVM is not stopped then error "Stop the VM before exporting"
+    with timeout of 300 seconds
+      export targetVM to destination
+    end timeout
+  end tell
+end run
+APPLESCRIPT
+
+  printf '{"provider":"utm","architecture":"%s"}\n' "${BOX_ARCH:-arm64}" > "$staging/metadata.json"
+  COPYFILE_DISABLE=1 tar -czf "$staging/prepared.box" -C "$staging" metadata.json box.utm
+  ln "$staging/prepared.box" prepared.box
+)
+```
+
+Set `driver.box` to the resulting archive in another Kitchen project and run `kitchen create`. The driver assigns the imported VM a fresh UTM UUID.
+
 ### VM sizing
 
 Set `driver.cpus` and `driver.memory` to override the box's CPU count and RAM in MiB. Both settings accept positive integers and can be set per platform or suite. Omitted values retain the box defaults when creating a VM.
