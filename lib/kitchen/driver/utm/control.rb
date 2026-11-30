@@ -73,6 +73,44 @@ module Kitchen
         command("/usr/bin/osascript", "-e", script, uuid, cpus.to_s, memory.to_s, utm_app_path)
       end
 
+      def attach_blank_disk(uuid, size_mib)
+        script = <<~APPLESCRIPT
+          on run argv
+            set vmID to item 1 of argv
+            set diskSize to item 2 of argv as integer
+            set appPath to item 3 of argv
+            if appPath is "" then set appPath to POSIX path of (path to application id "com.utmapp.UTM")
+            using terms from application id "com.utmapp.UTM"
+              tell application appPath
+                set targetVM to virtual machine id vmID
+                if backend of targetVM is not qemu then error "driver.disk_size_mib requires a QEMU box"
+                set vmConfig to get configuration of targetVM
+                set existingDrives to get drives of vmConfig
+                if (count of existingDrives) is 0 then error "Cannot verify the existing UTM drive inventory"
+                set driveRecords to {}
+                repeat with existingDrive in existingDrives
+                  set end of driveRecords to {id:(id of existingDrive)}
+                end repeat
+                set originalCount to count of driveRecords
+                set end of driveRecords to {guest size:diskSize, interface:VirtIO}
+                update configuration of targetVM with {drives:driveRecords}
+                set vmConfig to get configuration of targetVM
+                set attachedDrives to get drives of vmConfig
+                if (count of attachedDrives) is not (originalCount + 1) then error "Cannot verify the new UTM drive"
+                repeat with driveIndex from 1 to originalCount
+                  if id of item driveIndex of attachedDrives is not id of item driveIndex of driveRecords then error "UTM changed an existing drive"
+                end repeat
+                return id of last item of attachedDrives
+              end tell
+            end using terms from
+          end run
+        APPLESCRIPT
+        id = command("/usr/bin/osascript", "-e", script, uuid, size_mib.to_s, utm_app_path, timeout: 120)
+        raise ActionFailed, "UTM did not return a drive ID" if id.empty?
+
+        id
+      end
+
       def utm_app_path
         tool = config[:utmctl]
         resolved = File.realpath(tool)

@@ -26,6 +26,7 @@ module Kitchen
       default_config :cpus
       default_config :memory
       default_config :headless, false
+      default_config :disk_size_mib
       default_config :ip_timeout, 180
       default_config :graceful_halt_timeout, 60
       default_config :reboot_timeout, 180
@@ -33,6 +34,7 @@ module Kitchen
       def create(state)
         validate_sizing
         validate_headless(state)
+        validate_disk_size(state, require_attached: false)
         forward_port = validate_ssh_forward(state)
         discovery_timeout = ip_discovery_timeout unless forward_port || config[:ssh_host]
         vm = managed_vm(state)
@@ -54,6 +56,7 @@ module Kitchen
           state[:utm_uuid] = uuid
           checkpoint(state)
         end
+        prepare_blank_disk(state, uuid, status)
         if %w[stopped paused].include?(status)
           with_start_lock do
             check_forward_port(forward_port) if forward_port && status == "stopped"
@@ -71,6 +74,7 @@ module Kitchen
         end
         release_box_source(state)
         %i[utm_uuid utm_name utm_ssh_forward_port utm_headless hostname port].each { |key| state.delete(key) }
+        %i[utm_disk_size_mib utm_disk_attachment_started utm_blank_disk_id].each { |key| state.delete(key) }
       end
 
       def suspend(state)
@@ -79,6 +83,7 @@ module Kitchen
 
       def resume(state)
         validate_headless(state)
+        validate_disk_size(state)
         change_suspend_state(state, "start", from: "paused", to: "started")
       end
 
@@ -106,6 +111,7 @@ module Kitchen
       def reload(state)
         validate_sizing
         validate_headless(state)
+        validate_disk_size(state)
         forward_port = validate_ssh_forward(state)
         discovery_timeout = ip_discovery_timeout unless forward_port || config[:ssh_host]
         halt(state)
@@ -126,6 +132,7 @@ module Kitchen
 
       def reboot(state)
         validate_headless(state)
+        validate_disk_size(state)
         timeout = Float(config[:reboot_timeout], exception: false)
         unless timeout&.finite? && timeout.positive?
           raise ActionFailed, "driver.reboot_timeout must be a positive, finite number of seconds"
@@ -283,6 +290,48 @@ module Kitchen
         end
       end
 
+      def validate_disk_size(state, require_attached: true)
+        size = config[:disk_size_mib]
+        unless size.nil? || (size.is_a?(Integer) && size.positive?)
+          raise ActionFailed, "driver.disk_size_mib must be a positive integer in MiB"
+        end
+        if state[:utm_disk_attachment_started]
+          raise ActionFailed, "UTM disk attachment was interrupted. Run kitchen destroy before recreating it."
+        end
+        if (state[:utm_name] || state[:utm_uuid]) && size != state[:utm_disk_size_mib]
+          raise ActionFailed, "Run kitchen destroy before changing driver.disk_size_mib"
+        end
+        if require_attached && size && !state[:utm_blank_disk_id]
+          raise ActionFailed, "Run kitchen create to attach the Kitchen disk before powering on the VM"
+        end
+      end
+
+      def prepare_blank_disk(state, uuid, status)
+        size = config[:disk_size_mib]
+        return unless size && !state[:utm_blank_disk_id]
+
+        with_start_lock do
+          saved = state_file.read
+          unless saved[:utm_uuid] == uuid
+            raise ActionFailed, "The saved UTM VM changed before attaching the Kitchen disk. Retry kitchen create."
+          end
+          validate_disk_size(saved, require_attached: false)
+          if saved[:utm_blank_disk_id]
+            state[:utm_blank_disk_id] = saved[:utm_blank_disk_id]
+            return
+          end
+          unless status == "stopped"
+            raise ActionFailed, "UTM VM #{uuid} must be stopped before attaching the Kitchen disk"
+          end
+
+          state[:utm_disk_attachment_started] = true
+          checkpoint(state)
+          state[:utm_blank_disk_id] = attach_blank_disk(uuid, size)
+          state.delete(:utm_disk_attachment_started)
+          checkpoint(state)
+        end
+      end
+
       def check_forward_port(port)
         TCPServer.open("127.0.0.1", port) { |_listener| }
       rescue Errno::EADDRINUSE, Errno::EACCES => e
@@ -295,11 +344,16 @@ module Kitchen
         state[:utm_name] = "kitchen-#{SecureRandom.uuid}"
         state[:utm_ssh_forward_port] = forward_port if forward_port
         state[:utm_headless] = true if config[:headless]
+        state[:utm_disk_size_mib] = config[:disk_size_mib] if config[:disk_size_mib]
         checkpoint(state)
       end
 
       def checkpoint(state)
-        StateFile.new(config[:kitchen_root], instance.name).write(state)
+        state_file.write(state)
+      end
+
+      def state_file
+        StateFile.new(config[:kitchen_root], instance.name)
       end
 
       def managed_vm(state)
