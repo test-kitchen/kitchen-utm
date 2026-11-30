@@ -107,6 +107,12 @@ To grow an attached test disk, stop the VM and call `instance.driver.resize_disk
 
 Kitchen checks the UTM drive ID and the file identity recorded at attachment. A VM with an older attachment record or a replaced image must be recreated before disk growth.
 
+### Removable ISO at boot
+
+Set `driver.boot_iso: ./seed.iso` to attach one local ISO as read-only removable media on a QEMU VM before it boots. Relative paths start at the Kitchen project root. Keep the file available for the life of the VM. Kitchen keeps the box's existing drives and reuses a matching ISO attachment on retry.
+
+Destroy and recreate the instance to change the configured ISO. Destroy preserves the host file. The guest decides how it uses the media. For a NoCloud seed, use a guest image with cloud-init enabled and configured to read an ISO labelled `CIDATA`.
+
 ### Headless QEMU guests
 
 Set `driver.headless: true` to run a QEMU guest without a display window. Kitchen removes display devices and built-in serial terminals from the prepared VM. Other serial devices, such as pseudo-TTYs, remain available. UTM must stay open while the guest runs.

@@ -94,6 +94,17 @@ class UtmSpec < Minitest::Test
     end
   end
 
+  class BootIsoProbe < FakeUtm
+    attr_accessor :fail_attachment
+
+    private
+
+    def ensure_boot_iso(uuid, path)
+      @events << [:ensure_boot_iso, uuid, path]
+      raise Kitchen::ActionFailed, "simulated ISO attachment failure" if fail_attachment
+    end
+  end
+
   class SharedFolderProbe < FakeUtm
     private
 
@@ -232,6 +243,54 @@ class UtmSpec < Minitest::Test
     assert_equal ["start", @state.fetch(:utm_uuid)], start
     assert_equal "127.0.0.1", @state[:hostname]
     assert_equal 2222, @state[:port]
+  end
+
+  def test_boot_iso_is_checkpointed_and_verified_before_every_start
+    Dir.mktmpdir do |root|
+      file = File.join(root, "first boot.iso")
+      File.write(file, "test data")
+      file = File.realpath(file)
+      driver = BootIsoProbe.new(kitchen_root: root, boot_iso: "first boot.iso", ssh_host: "127.0.0.1")
+      driver.fail_attachment = true
+
+      assert_raises(Kitchen::ActionFailed) { driver.create(@state) }
+      uuid = @state.fetch(:utm_uuid)
+      assert_equal file, driver.events.first.last.fetch(:utm_boot_iso)
+      assert_equal [:ensure_boot_iso, uuid, file], driver.events.last
+      assert_empty driver.events.select { |event| event.first == "start" }
+
+      driver.fail_attachment = false
+      driver.create(@state)
+      assert_equal [[:ensure_boot_iso, uuid, file], ["start", uuid]], driver.events.last(2)
+      assert_equal 1, driver.events.count { |event| event.first == :import }
+
+      driver.destroy(@state)
+      assert_equal "test data", File.read(file)
+      refute @state.key?(:utm_boot_iso)
+    end
+  end
+
+  def test_invalid_boot_iso_cannot_import_vm
+    [false, "", "missing/path.iso"].each do |value|
+      driver = BootIsoProbe.new(boot_iso: value, ssh_host: "127.0.0.1")
+      error = assert_raises(Kitchen::ActionFailed) { driver.create(@state) }
+      assert_match(/driver.boot_iso must be a path/, error.message)
+      assert_empty driver.events
+    end
+  end
+
+  def test_boot_iso_configuration_cannot_change_on_existing_vm
+    Dir.mktmpdir do |root|
+      file = File.join(root, "another.iso")
+      File.write(file, "test data")
+      driver = BootIsoProbe.new(boot_iso: file, ssh_host: "127.0.0.1")
+      @state[:utm_name] = "kitchen-existing"
+      @state[:utm_boot_iso] = File.join(root, "previous.iso")
+
+      error = assert_raises(Kitchen::ActionFailed) { driver.create(@state) }
+      assert_match(/Run kitchen destroy before changing driver.boot_iso/, error.message)
+      assert_empty driver.events
+    end
   end
 
   def test_recovers_import_by_name_and_destroys_by_uuid_after_rename

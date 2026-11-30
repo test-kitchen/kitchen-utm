@@ -23,3 +23,7 @@ A Test Kitchen suite and platform pairing with its own test environment.
 **Managed VM**
 
 The virtual machine created for a **Kitchen instance** and owned by that instance for its lifetime.
+
+**Boot ISO**
+
+A local ISO file that UTM attaches as removable media before a **Managed VM** starts. The caller owns the file.

@@ -124,6 +124,74 @@ module Kitchen
         raise ActionFailed, "UTM VM #{uuid} no longer has the expected host-only configuration. Run kitchen destroy before recreating it."
       end
 
+      def ensure_boot_iso(uuid, path)
+        script = <<~APPLESCRIPT
+          on run argv
+            set vmID to item 1 of argv
+            set expectedPath to item 2 of argv
+            set mediaFile to POSIX file expectedPath
+            set appPath to item 3 of argv
+            if appPath is "" then set appPath to POSIX path of (path to application id "com.utmapp.UTM")
+            using terms from application id "com.utmapp.UTM"
+              tell application appPath
+                launch
+                set targetVM to virtual machine id vmID
+                if backend of targetVM is not qemu then error "driver.boot_iso requires a QEMU box"
+                set vmConfig to get configuration of targetVM
+                set existingDrives to get drives of vmConfig
+                set matchingIDs to my matchingISOIDs(existingDrives, expectedPath)
+                if (count of matchingIDs) is 1 then return
+                if (count of matchingIDs) is greater than 1 then error "The boot ISO is attached to more than one UTM drive"
+                if status of targetVM is not stopped then error "The UTM VM must be stopped to attach its boot ISO"
+                if (count of existingDrives) is 0 then error "Cannot verify the existing UTM drive inventory"
+
+                set driveRecords to {}
+                repeat with existingDrive in existingDrives
+                  set end of driveRecords to {id:(id of existingDrive)}
+                end repeat
+                set originalCount to count of driveRecords
+                set end of driveRecords to {removable:true, source:mediaFile}
+                update configuration of targetVM with {drives:driveRecords}
+
+                set vmConfig to get configuration of targetVM
+                set updatedDrives to get drives of vmConfig
+                if (count of updatedDrives) is not (originalCount + 1) then error "Cannot verify the new removable UTM drive"
+                repeat with driveIndex from 1 to originalCount
+                  if id of item driveIndex of updatedDrives is not id of item driveIndex of driveRecords then error "UTM changed an existing drive"
+                end repeat
+                set attachedIDs to my matchingISOIDs(updatedDrives, expectedPath)
+                set newDriveID to id of last item of updatedDrives
+                if (count of attachedIDs) is not 1 then error "Cannot verify exactly one UTM boot ISO source"
+                if (item 1 of attachedIDs) is not newDriveID then error "The UTM boot ISO does not match the new drive"
+              end tell
+            end using terms from
+          end run
+
+          on matchingISOIDs(configuredDrives, expectedPath)
+            set matchingIDs to {}
+            using terms from application id "com.utmapp.UTM"
+              repeat with configuredDrive in configuredDrives
+                if removable of configuredDrive then
+                  set currentSource to missing value
+                  try
+                    set currentSource to source of configuredDrive
+                  on error errorMessage number errorNumber
+                    if errorNumber is not -1728 then error errorMessage number errorNumber
+                  end try
+                  if currentSource is not missing value then
+                    considering case
+                      if POSIX path of currentSource is expectedPath then set end of matchingIDs to id of configuredDrive
+                    end considering
+                  end if
+                end if
+              end repeat
+            end using terms from
+            return matchingIDs
+          end matchingISOIDs
+        APPLESCRIPT
+        command("/usr/bin/osascript", "-e", script, uuid, path, utm_app_path, timeout: 120)
+      end
+
       def attach_blank_disk(uuid, size_mib)
         script = <<~APPLESCRIPT
           on run argv
