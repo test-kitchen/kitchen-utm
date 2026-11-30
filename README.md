@@ -35,6 +35,20 @@ For a retained manifest, set `driver.box_manifest` and replace the local path wi
 
 With a Test Kitchen version that supports live driver status, run `kitchen list --live` to see the UTM state for instances in the current project. The driver queries UTM by the recorded VM UUID, so a renamed VM still appears. An unavailable or invalid UTM inventory reports an unknown status.
 
+### Driver snapshot interface
+
+For an existing Kitchen instance, call `instance.driver.save_snapshot(name)`,
+`list_snapshots`, `restore_snapshot(id)` or `delete_snapshot(id)`. Save and list
+return snapshot records with an ID, display name, running state flag and missing
+data flag. Restore and delete take the snapshot ID from those records.
+
+Snapshot operations use UTM's AppleScript interface. See the
+[UTM snapshot requirements](https://docs.getutm.app/advanced/snapshots/) for
+supported backends and guest disk types. Shut down the VM before restoring and
+wait for any other Kitchen action on the same instance to finish.
+Restore clears Kitchen's recorded action and SSH endpoint. Run `kitchen create`
+on the same instance to start it again and resolve its endpoint.
+
 ## Release status
 
 The first public release is pending shared remote-box support in a released version of Test Kitchen. A locally built gem is a development artifact.
