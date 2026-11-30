@@ -64,6 +64,37 @@ class UtmSpec < Minitest::Test
     end
   end
 
+  class ReadinessProbe < FakeUtm
+    attr_accessor :address_reports
+    attr_reader :probes
+
+    def initialize(config)
+      super(config)
+      @probes = []
+    end
+
+    def instance
+      Struct.new(:transport).new({ port: 2222 })
+    end
+
+    private
+
+    def utmctl(*args, timeout:)
+      return address_reports.shift.to_s if args.first == "ip-address"
+
+      super
+    end
+
+    def tcp_reachable?(host, port, timeout)
+      @probes << [host, port, timeout]
+      host == "192.0.2.20"
+    end
+
+    def sleep(seconds)
+      super if address_reports.empty?
+    end
+  end
+
   def setup
     @driver = FakeUtm.new
     @state = {}
@@ -158,5 +189,34 @@ class UtmSpec < Minitest::Test
     assert_raises(Kitchen::ActionFailed) { @driver.resume(utm_name: "original") }
     assert_raises(Kitchen::ActionFailed) { @driver.resume(utm_uuid: uuid) }
     assert_empty @driver.events
+  end
+
+  def test_uses_first_reachable_reported_ipv4_and_transport_port
+    driver = ReadinessProbe.new(ip_timeout: 1)
+    driver.address_reports = ["::1 127.0.0.1 192.0.2.10 192.0.2.10 192.0.2.20"]
+    driver.create(@state)
+
+    assert_equal "192.0.2.20", @state[:hostname]
+    assert_equal [["192.0.2.10", 2222], ["192.0.2.20", 2222]], driver.probes.map { |probe| probe.first(2) }
+    assert driver.probes.all? { |probe| probe.last.positive? && probe.last <= 0.5 }
+  end
+
+  def test_discovery_failure_names_the_ssh_port_and_override
+    driver = ReadinessProbe.new(ip_timeout: 0.1, ssh_port: 2201)
+    driver.address_reports = ["192.0.2.10"]
+
+    error = assert_raises(Kitchen::ActionFailed) { driver.create(@state) }
+    assert_match(/SSH port 2201.*driver.ssh_forward_port/, error.message)
+    assert_equal 2201, driver.probes.first[1]
+    assert_nil @state[:hostname]
+  end
+
+  def test_retries_when_an_address_is_reported_before_ssh_is_ready
+    driver = ReadinessProbe.new(ip_timeout: 1)
+    driver.address_reports = ["192.0.2.10", "192.0.2.20"]
+    driver.create(@state)
+
+    assert_equal "192.0.2.20", @state[:hostname]
+    assert_equal %w[192.0.2.10 192.0.2.20], driver.probes.map(&:first)
   end
 end
