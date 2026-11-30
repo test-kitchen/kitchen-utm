@@ -1,0 +1,40 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Architecture review · kitchen-utm</title>
+<script src="https://cdn.tailwindcss.com"></script>
+<script type="module">
+import mermaid from "https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.esm.min.mjs";
+mermaid.initialize({startOnLoad:true,theme:"neutral"});
+</script>
+<style>
+body{background:#f1f5f9;color:#0f172a;font:16px/1.55 system-ui;margin:0}main{max-width:920px;margin:auto;padding:48px 18px}h1{font-size:2.6rem;line-height:1.1}h2{font-size:1.55rem}article,aside{background:#fff;padding:24px;margin:20px 0;border:1px solid #cbd5e1;border-radius:14px}.pair{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:12px}.panel{background:#e2e8f0;padding:16px;border-radius:8px}.deep{background:#163256;color:#fff}.badge{display:inline-block;background:#dbeafe;color:#1e3a8a;padding:4px 9px;border-radius:24px;font-size:.85em}code{overflow-wrap:anywhere}p{margin:10px 0}
+</style>
+<main>
+<header><p>First pass · 30 November 2026</p><h1>kitchen-utm architecture review</h1><p>Each diagram compares the current module layout with a proposed change. Dark boxes mark deeper modules.</p></header>
+<article><span class="badge">Strong</span><h2>Managed VM lifecycle</h2><p><code>lib/kitchen/driver/utm.rb</code> · <code>lib/kitchen/driver/utm/control.rb</code> · <code>spec/utm_spec.rb</code></p>
+<p>The driver coordinates Kitchen state, recovery by import name, UUID lookup and UTM status across create and destroy. The UTM adapter exposes command verbs and result tuples that the lifecycle must interpret.</p>
+<div class="pair"><div class="panel"><strong>Before</strong><pre class="mermaid">
+flowchart TD
+  K[Kitchen driver] --> S[State checkpoints]
+  K --> R[Recovery and lifecycle rules]
+  K --> U[Raw UTM commands]
+</pre></div><div class="panel"><strong>After</strong><pre class="mermaid">
+flowchart TD
+  K[Kitchen driver] --> M[Managed VM lifecycle]
+  M --> S[State checkpoints]
+  M --> U[UTM adapter]
+  style M fill:#163256,color:#fff
+</pre></div></div>
+<p>Put recovery, checkpoint timing and teardown behind the lifecycle seam. This improves locality for ownership rules and gives create and destroy leverage from the same implementation. Extend interface tests to cover interrupted imports, ambiguous matches and deletion retries.</p>
+<p>Deletion test. Removing the lifecycle module would spread recovery and teardown ordering back across Kitchen actions.</p></article>
+<article><span class="badge">Worth exploring</span><h2>Box preparation</h2><p><code>lib/kitchen/driver/utm.rb</code> · <code>lib/kitchen/driver/utm/control.rb</code></p>
+<p>Archive validation, bundle staging, plist updates and temporary directory lifetime currently sit inside the driver’s import path.</p>
+<div class="pair"><div class="panel"><strong>Before</strong><p>Driver → extract → validate → edit plist → import</p></div><div class="panel deep"><strong>After</strong><p>Driver → Box preparation → UTM import adapter</p></div></div>
+<p>A module that owns the staging directory and the prepared bundle gives layout changes locality. Both local and future remote sources gain leverage from the same preparation. Test representative archives and cleanup through the module interface.</p>
+<p>Deletion test. A forwarding wrapper would simply move the existing calls. A module that owns the staging lifetime would carry behaviour that the caller otherwise has to coordinate.</p></article>
+<article><span class="badge">Speculative</span><h2>Guest endpoint discovery</h2><p><code>lib/kitchen/driver/utm.rb</code></p>
+<p>The AlmaLinux smoke test returned a guest-agent address that timed out on port 22. Override selection, polling and address filtering currently sit in the driver.</p>
+<div class="pair"><div class="panel"><strong>Before</strong><p>Driver → override and polling → raw guest addresses</p></div><div class="panel deep"><strong>After</strong><p>Lifecycle → endpoint selection → guest address adapter</p></div></div>
+<p>A deeper module could give reachable address selection locality and let tests exercise time budgets and multiple interfaces. Leverage is limited while the logic has one caller and one discovery adapter.</p>
+<p>Deletion test. A separate IP classifier would move knowledge without reducing the interface. Revisit the seam when there is a second discovery or forwarding strategy.</p></article>
+<aside><h2>Top recommendation</h2><p>Explore the Managed VM lifecycle first. Create and destroy share the same ownership rules, and an interruption between UTM import and Kitchen’s UUID checkpoint is the most important recovery window to test.</p></aside>
+</main></html>
