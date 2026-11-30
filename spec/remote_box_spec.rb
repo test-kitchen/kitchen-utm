@@ -10,7 +10,7 @@ class RemoteBoxSpec < Minitest::Test
 
     private
 
-    def import_box(path, name)
+    def import_box(path, name, _folder)
       @imported_box = File.binread(path)
       @vm = ["owned", "stopped", name]
       @vm.first
