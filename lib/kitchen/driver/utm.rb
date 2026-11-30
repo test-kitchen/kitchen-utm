@@ -11,6 +11,7 @@ require_relative "utm/control"
 require_relative "utm/box_preparation"
 require_relative "utm/disk_attachment"
 require_relative "utm/shared_folder"
+require_relative "utm/snapshots"
 
 module Kitchen
   module Driver
@@ -18,6 +19,7 @@ module Kitchen
       include Box::Source
       include UtmControl
       include UtmSharedFolder
+      include UtmSnapshots
 
       default_config :utmctl, "/Applications/UTM.app/Contents/MacOS/utmctl"
       default_config :box
@@ -37,6 +39,7 @@ module Kitchen
       default_config :reboot_timeout, 180
 
       INTERRUPTED_DISK_ATTACHMENT = "UTM disk attachment was interrupted. Run kitchen destroy before recreating it.".freeze
+      MAX_DISK_SIZE_MIB = (2**63 - 1) / (1024 * 1024)
 
       def create(state)
         validate_sizing
@@ -169,7 +172,8 @@ module Kitchen
         verify_host_only_network(uuid) if config[:network_mode] == "host-only"
 
         forward_port = validate_ssh_forward(state)
-        discovery_timeout = ip_discovery_timeout if folder || !(forward_port || config[:ssh_host])
+        discover_endpoint = !(forward_port || config[:ssh_host])
+        discovery_timeout = ip_discovery_timeout if folder || discover_endpoint
         marker = "/var/tmp/kitchen-utm-reboot-#{SecureRandom.uuid}"
         boot_id = "/proc/sys/kernel/random/boot_id"
         submit = "set -C; umask 077; cat #{boot_id} > #{marker} && " \
@@ -184,8 +188,22 @@ module Kitchen
         end
         deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + timeout
         connection_state = Timeout.timeout(timeout) do
-          execute_guest_command(resolve_endpoint.call, submit, deadline)
-          wait_for_reboot(verify, deadline, &resolve_endpoint)
+          endpoint = resolve_endpoint.call
+          if discover_endpoint
+            expected_boot = managed_guest_boot_id(uuid)
+            submit = "test \"$(cat #{boot_id})\" = #{Shellwords.escape(expected_boot)} || " \
+              "{ echo 'SSH endpoint does not match the managed UTM guest' >&2; exit 1; }; #{submit}"
+          end
+          execute_guest_command(endpoint, submit, deadline)
+          wait_for_reboot(deadline) do
+            command = verify
+            if discover_endpoint
+              current_boot = managed_guest_boot_id(uuid)
+              command += " && test \"$previous_boot\" = #{Shellwords.escape(expected_boot)}" \
+                " && test \"$current_boot\" = #{Shellwords.escape(current_boot)}"
+            end
+            [resolve_endpoint.call, command]
+          end
         end
         state[:hostname] = connection_state.fetch(:hostname)
         state.delete(:port)
@@ -215,11 +233,11 @@ module Kitchen
         nil
       end
 
-      def wait_for_reboot(command, deadline)
+      def wait_for_reboot(deadline)
         loop do
           sleep 2
           begin
-            state = yield
+            state, command = yield
             execute_guest_command(state, command, deadline)
             return state
           rescue ActionFailed, Kitchen::Transport::TransportFailed, Net::SSH::Exception, IOError, SystemCallError
@@ -334,8 +352,8 @@ module Kitchen
 
       def validate_disk_size(state, require_attached: true)
         size = config[:disk_size_mib]
-        unless size.nil? || (size.is_a?(Integer) && size.positive?)
-          raise ActionFailed, "driver.disk_size_mib must be a positive integer in MiB"
+        unless size.nil? || valid_disk_size?(size)
+          raise ActionFailed, "driver.disk_size_mib must be an integer from 1 to #{MAX_DISK_SIZE_MIB} MiB"
         end
         if (state[:utm_name] || state[:utm_uuid]) && size != state[:utm_disk_size_mib]
           raise ActionFailed, "Run kitchen destroy before changing driver.disk_size_mib"
@@ -350,6 +368,10 @@ module Kitchen
         return if !record && state[:utm_blank_disk_id]
 
         raise ActionFailed, "Run kitchen create to attach the Kitchen disk before powering on the VM"
+      end
+
+      def valid_disk_size?(size)
+        size.is_a?(Integer) && (1..MAX_DISK_SIZE_MIB).cover?(size)
       end
 
       def prepare_blank_disk(state, uuid, status)

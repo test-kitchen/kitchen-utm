@@ -110,7 +110,7 @@ class BoxPreparationSpec < Minitest::Test
   end
 
   def test_rejects_active_loopback_and_wildcard_rules
-    ["", "0.0.0.0", "127.0.0.1"].each do |address|
+    ["", "0.0.0.0", "127.0.0.1", "127.1", "0x7f000001", "0"].each do |address|
       archive = build_box(network: true, existing_forwards: { "Emulated" => address })
       error = assert_raises(Kitchen::ActionFailed) do
         @preparation.with_prepared_bundle(archive, name: "kitchen-test", ssh_forward_port: 23221) { flunk }

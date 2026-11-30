@@ -164,12 +164,48 @@ module Kitchen
 
       def utm_app_path
         tool = config[:utmctl]
-        resolved = File.realpath(tool)
+        unless tool.is_a?(String) && !tool.empty? && !tool.include?("\0")
+          raise ActionFailed, "Could not resolve the configured utmctl path: expected a non-empty executable path"
+        end
+
+        candidates = if tool.include?(File::SEPARATOR)
+                       [tool]
+                     else
+                       search_path = ENV.fetch("PATH", "/usr/bin:/bin")
+                       search_path = "." if search_path.empty?
+                       search_path.split(File::PATH_SEPARATOR, -1).map do |directory|
+                         File.join(directory.empty? ? "." : directory, tool)
+                       end
+                     end
+        executable = candidates.find { |path| File.file?(path) && File.executable?(path) }
+        unless executable
+          raise ActionFailed, "Could not resolve the configured utmctl path: #{tool.inspect} is not an executable file"
+        end
+
+        resolved = File.realpath(executable)
         resolved[%r{\A(.+\.app)/Contents/MacOS/[^/]+\z}, 1].to_s
-      rescue Errno::ENOENT
-        tool[%r{\A(.+\.app)/Contents/MacOS/[^/]+\z}, 1].to_s
-      rescue SystemCallError => e
+      rescue SystemCallError, ArgumentError => e
         raise ActionFailed, "Could not resolve the configured utmctl path: #{e.message}"
+      end
+
+      def managed_guest_boot_id(uuid)
+        script = <<~APPLESCRIPT
+          on run argv
+            set vmID to item 1 of argv
+            set appPath to item 2 of argv
+            if appPath is "" then set appPath to POSIX path of (path to application id "com.utmapp.UTM")
+            using terms from application id "com.utmapp.UTM"
+              tell application appPath
+                set bootFile to open file (virtual machine id vmID) at "/proc/sys/kernel/random/boot_id" for reading
+                return read bootFile for length 37 closing true
+              end tell
+            end using terms from
+          end run
+        APPLESCRIPT
+        boot_id = command("/usr/bin/osascript", "-e", script, uuid, utm_app_path, timeout: 5)
+        return boot_id if UUID.match?(boot_id)
+
+        raise ActionFailed, "UTM guest agent returned an invalid boot ID for VM #{uuid}"
       end
 
       def import_vm(bundle)
