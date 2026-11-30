@@ -279,6 +279,23 @@ class UtmSpec < Minitest::Test
     assert_empty driver.events
   end
 
+  def test_records_host_only_mode_and_rejects_drift
+    driver = FakeUtm.new(network_mode: "host-only", ssh_host: "127.0.0.1")
+    driver.create(@state)
+    assert_equal "host-only", driver.events.first.last[:utm_network_mode]
+    error = assert_raises(Kitchen::ActionFailed) { FakeUtm.new.create(@state) }
+    assert_match(/destroy before changing driver.network_mode/, error.message)
+    driver.destroy(@state)
+    refute @state.key?(:utm_network_mode)
+  end
+
+  def test_host_only_rejects_ssh_forwarding_before_creating_vm
+    driver = FakeUtm.new(network_mode: "host-only", ssh_forward_port: 23221)
+    error = assert_raises(Kitchen::ActionFailed) { driver.create(@state) }
+    assert_match(/cannot be combined with driver.ssh_forward_port/, error.message)
+    assert_empty driver.events
+  end
+
   def test_rejects_retargeted_synced_folder_before_touching_vm
     Dir.mktmpdir do |root|
       intended = File.join(root, "intended")

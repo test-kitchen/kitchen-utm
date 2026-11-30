@@ -80,6 +80,28 @@ class BoxPreparationSpec < Minitest::Test
     assert_match(/requires a QEMU box with an Emulated VLAN adapter/, error.message)
   end
 
+  def test_host_only_replaces_inherited_adapters_and_forwards
+    archive = build_box(network: true, existing_forwards: { "Emulated" => "127.0.0.1" })
+    @preparation.with_prepared_bundle(archive, name: "host-only", network_mode: "host-only") do
+      command = @commands.find { |args| args[2] == "Network" && args[3] == "-json" }
+      assert_equal ["-replace", "Network", "-json"], command[1..3]
+      adapters = JSON.parse(command.fetch(4))
+      assert_equal 1, adapters.size
+      adapter = adapters.first
+      assert_match(/\A[0-9A-F][26AE](?::[0-9A-F]{2}){5}\z/, adapter.delete("MacAddress"))
+      assert_equal({ "Mode" => "Host", "Hardware" => "virtio-net-pci", "IsolateFromHost" => false,
+                     "PortForward" => [] }, adapter)
+    end
+  end
+
+  def test_host_only_rejects_custom_qemu_arguments_before_import
+    archive = build_box(network: true, qemu_arguments: true)
+    error = assert_raises(Kitchen::ActionFailed) do
+      @preparation.with_prepared_bundle(archive, name: "host-only", network_mode: "host-only") { flunk }
+    end
+    assert_match(/without additional QEMU arguments/, error.message)
+  end
+
   def test_ignores_inactive_rules_and_rules_on_a_different_host_address
     archive = build_box(network: true, existing_forwards: { "Shared" => "127.0.0.1", "Emulated" => "192.0.2.2" })
     @preparation.with_prepared_bundle(archive, name: "kitchen-test", ssh_forward_port: 23221) do
@@ -146,7 +168,7 @@ class BoxPreparationSpec < Minitest::Test
   private
 
   def build_box(architecture: @architecture, bundles: ["box.utm"], network: false, existing_forwards: {},
-                backend: "QEMU", display_devices: false)
+                backend: "QEMU", display_devices: false, qemu_arguments: false)
     fixture = Dir.mktmpdir("fixture-", @directory)
     File.write(File.join(fixture, "metadata.json"), JSON.generate(provider: "utm", architecture: architecture))
     if network
@@ -156,7 +178,7 @@ class BoxPreparationSpec < Minitest::Test
                  "<dict><key>Protocol</key><string>TCP</string><key>HostPort</key><integer>23221</integer>" \
                    "<key>HostAddress</key><string>#{address}</string></dict>"
                end
-        "<dict><key>Mode</key><string>#{mode}</string><key>MacAddress</key>" \
+        "<dict><key>Mode</key><string>#{mode}</string><key>Hardware</key><string>virtio-net-pci</string><key>MacAddress</key>" \
           "<string>00:11:22:33:44:55</string><key>PortForward</key><array>#{rule}</array></dict>"
       end
       network_config = "<key>Network</key><array>#{adapters.join}</array>"
@@ -164,6 +186,9 @@ class BoxPreparationSpec < Minitest::Test
     if display_devices
       serials = %w[Terminal Ptty Terminal].map { |mode| "<dict><key>Mode</key><string>#{mode}</string></dict>" }
       display_config = "<key>Display</key><array><dict/></array><key>Serial</key><array>#{serials.join}</array>"
+    end
+    if qemu_arguments
+      qemu_config = "<key>QEMU</key><dict><key>AdditionalArguments</key><array><dict/></array></dict>"
     end
     bundles.each do |name|
       bundle = File.join(fixture, name)
@@ -178,6 +203,7 @@ class BoxPreparationSpec < Minitest::Test
         <key>System</key><dict><key>CPUCount</key><integer>2</integer><key>MemorySize</key><integer>2048</integer></dict>
         #{network_config}
         #{display_config}
+        #{qemu_config}
         </dict></plist>
       PLIST
     end
@@ -191,6 +217,7 @@ class BoxPreparationSpec < Minitest::Test
     if args.first == "/usr/bin/plutil" && !RUBY_PLATFORM.include?("darwin")
       return File.read(args.last) if args[1] == "-convert"
       return if args[1] == "-remove" || args[2] == "Display"
+      return if args[2] == "Network" && args[3] == "-json"
       return if args[1] == "-insert"
       return if args[3] == "-integer"
 
