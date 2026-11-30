@@ -13,38 +13,44 @@ module Kitchen
           set operation to item 1 of argv
           set vmID to item 2 of argv
           set snapshotArgument to item 3 of argv
+          set appPath to item 4 of argv
+          if appPath is "" then set appPath to POSIX path of (path to application id "com.utmapp.UTM")
           set rows to {}
           with timeout of 600 seconds
-            tell application id "com.utmapp.UTM"
-              set targetVM to virtual machine id vmID
-              if operation is "save" then
-                set savedSnapshot to create snapshot targetVM named snapshotArgument
-                set rows to {my snapshotRow(savedSnapshot)}
-              else if operation is "list" then
-                repeat with currentSnapshot in snapshots of targetVM
-                  set end of rows to my snapshotRow(contents of currentSnapshot)
-                end repeat
-              else
-                set targetSnapshot to snapshot id snapshotArgument of targetVM
-                if operation is "restore" then
-                  if status of targetVM is not stopped then error "Shut down the UTM VM before restoring a snapshot"
-                  if data missing of targetSnapshot then error "UTM snapshot data is missing"
-                  restore targetSnapshot
-                else if operation is "delete" then
-                  delete snapshot targetSnapshot
+            using terms from application id "com.utmapp.UTM"
+              tell application appPath
+                set targetVM to virtual machine id vmID
+                if operation is "save" then
+                  set savedSnapshot to create snapshot targetVM named snapshotArgument
+                  set rows to {my snapshotRow(savedSnapshot, appPath)}
+                else if operation is "list" then
+                  repeat with currentSnapshot in snapshots of targetVM
+                    set end of rows to my snapshotRow(contents of currentSnapshot, appPath)
+                  end repeat
+                else
+                  set targetSnapshot to snapshot id snapshotArgument of targetVM
+                  if operation is "restore" then
+                    if status of targetVM is not stopped then error "Shut down the UTM VM before restoring a snapshot"
+                    if data missing of targetSnapshot then error "UTM snapshot data is missing"
+                    restore targetSnapshot
+                  else if operation is "delete" then
+                    delete snapshot targetSnapshot
+                  end if
                 end if
-              end if
-            end tell
+              end tell
+            end using terms from
           end timeout
           set jsonData to current application's NSJSONSerialization's dataWithJSONObject:rows options:0 |error|:(missing value)
           if jsonData is missing value then error "Could not encode UTM snapshot inventory"
           return (current application's NSString's alloc()'s initWithData:jsonData encoding:(current application's NSUTF8StringEncoding)) as text
         end run
 
-        on snapshotRow(itemRef)
-          tell application id "com.utmapp.UTM"
-            return {id of itemRef, name of itemRef, includes running state of itemRef, data missing of itemRef}
-          end tell
+        on snapshotRow(itemRef, appPath)
+          using terms from application id "com.utmapp.UTM"
+            tell application appPath
+              return {id of itemRef, name of itemRef, includes running state of itemRef, data missing of itemRef}
+            end tell
+          end using terms from
         end snapshotRow
       APPLESCRIPT
 
@@ -104,7 +110,7 @@ module Kitchen
       end
 
       def run_snapshot_command(operation, uuid, argument = "")
-        command("/usr/bin/osascript", "-e", SCRIPT, operation, uuid, argument, timeout: 610)
+        command("/usr/bin/osascript", "-e", SCRIPT, operation, uuid, argument, utm_app_path, timeout: 610)
       end
 
       def normalize_snapshot_id(snapshot_id)
