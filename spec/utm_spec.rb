@@ -90,6 +90,17 @@ class UtmSpec < Minitest::Test
     end
   end
 
+  class NetworkModeProbe < FakeUtm
+    attr_accessor :network_valid
+
+    private
+
+    def verify_host_only_network(uuid)
+      @events << [:verify_host_only_network, uuid]
+      raise Kitchen::ActionFailed, "unexpected network" if network_valid == false
+    end
+  end
+
   class ReadinessProbe < FakeUtm
     attr_accessor :address_reports
     attr_reader :probes
@@ -280,13 +291,21 @@ class UtmSpec < Minitest::Test
   end
 
   def test_records_host_only_mode_and_rejects_drift
-    driver = FakeUtm.new(network_mode: "host-only", ssh_host: "127.0.0.1")
+    driver = NetworkModeProbe.new(network_mode: "host-only", ssh_host: "127.0.0.1")
     driver.create(@state)
     assert_equal "host-only", driver.events.first.last[:utm_network_mode]
     error = assert_raises(Kitchen::ActionFailed) { FakeUtm.new.create(@state) }
     assert_match(/destroy before changing driver.network_mode/, error.message)
     driver.destroy(@state)
     refute @state.key?(:utm_network_mode)
+  end
+
+  def test_host_only_rechecks_native_topology_before_start
+    driver = NetworkModeProbe.new(network_mode: "host-only", ssh_host: "127.0.0.1")
+    driver.network_valid = false
+    assert_raises(Kitchen::ActionFailed) { driver.create(@state) }
+    assert_includes driver.events, [:verify_host_only_network, @state[:utm_uuid]]
+    refute driver.events.any? { |event| event.first == "start" }
   end
 
   def test_host_only_rejects_ssh_forwarding_before_creating_vm

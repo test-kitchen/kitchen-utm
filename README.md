@@ -113,9 +113,9 @@ The default preserves the box's display and serial configuration. Destroy and re
 
 Set `driver.network_mode: host-only` to give a QEMU guest one UTM host-only adapter. Kitchen replaces the box's inherited adapters and forwarding rules. On UTM 5.0.9, guests received DHCP addresses, could reach each other and accept connections from the Mac, and timed out at an external IPv4 TCP endpoint the Mac could reach.
 
-Use guest-agent SSH discovery or set `driver.ssh_host` to the guest's reachable address. The host-only adapter cannot use `driver.ssh_forward_port`. This mode requires a box without extra QEMU arguments, since those can bring up networking independently.
+Use guest-agent SSH discovery or set `driver.ssh_host` to the guest's reachable address. The host-only adapter cannot use `driver.ssh_forward_port`. The box must have a network adapter so Kitchen can reuse its hardware type. Extra QEMU arguments can bring up networking independently, so Kitchen rejects them in this mode.
 
-The default `inherit` mode keeps the box's network topology. Destroy and recreate an existing instance to change modes.
+The default `inherit` mode keeps the box's network topology. In host-only mode, Kitchen checks the VM's adapters and extra QEMU arguments before boot. Destroy and recreate an existing instance to change modes.
 
 ### SSH over a forwarded port
 

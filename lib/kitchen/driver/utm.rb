@@ -65,6 +65,7 @@ module Kitchen
           state[:utm_uuid] = uuid
           checkpoint(state)
         end
+        verify_host_only_network(uuid) if config[:network_mode] == "host-only"
         prepare_blank_disk(state, uuid, status)
         if %w[stopped paused].include?(status)
           with_start_lock do
@@ -140,6 +141,7 @@ module Kitchen
           id, status = require_managed_power_vm(state)
           raise ActionFailed, "UTM VM #{id} is #{status}; reload requires a stopped VM" unless status == "stopped"
 
+          verify_host_only_network(id) if config[:network_mode] == "host-only"
           check_forward_port(forward_port) if forward_port
           update_vm_sizing(id, cpus: config[:cpus], memory: config[:memory])
           register_shared_folder(id, folder) if folder
@@ -162,6 +164,7 @@ module Kitchen
 
         uuid, status = require_managed_power_vm(state)
         raise ActionFailed, "UTM VM #{uuid} must be running before reboot" unless status == "started"
+        verify_host_only_network(uuid) if config[:network_mode] == "host-only"
 
         forward_port = validate_ssh_forward(state)
         discovery_timeout = ip_discovery_timeout if folder || !(forward_port || config[:ssh_host])
@@ -251,6 +254,7 @@ module Kitchen
       def change_suspend_state(state, command, from:, to:)
         with_start_lock do
           uuid, status = require_managed_power_vm(state)
+          verify_host_only_network(uuid) if command == "start" && config[:network_mode] == "host-only"
           return if status == to
 
           unless status == from

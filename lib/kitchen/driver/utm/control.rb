@@ -97,6 +97,32 @@ module Kitchen
         command("/usr/bin/osascript", "-e", script, uuid, source, utm_app_path)
       end
 
+      def verify_host_only_network(uuid)
+        script = <<~APPLESCRIPT
+          on run argv
+            set vmID to item 1 of argv
+            set appPath to item 2 of argv
+            if appPath is "" then set appPath to POSIX path of (path to application id "com.utmapp.UTM")
+            using terms from application id "com.utmapp.UTM"
+              tell application appPath
+                launch
+                set targetVM to virtual machine id vmID
+                if backend of targetVM is not qemu then return false
+                set vmConfig to get configuration of targetVM
+                set adapters to get network interfaces of vmConfig
+                if (count of adapters) is not 1 then return false
+                if mode of first item of adapters is not host then return false
+                set customArguments to get qemu additional arguments of vmConfig
+                return (count of customArguments) is 0
+              end tell
+            end using terms from
+          end run
+        APPLESCRIPT
+        return if command("/usr/bin/osascript", "-e", script, uuid, utm_app_path) == "true"
+
+        raise ActionFailed, "UTM VM #{uuid} no longer has the expected host-only configuration. Run kitchen destroy before recreating it."
+      end
+
       def attach_blank_disk(uuid, size_mib)
         script = <<~APPLESCRIPT
           on run argv
