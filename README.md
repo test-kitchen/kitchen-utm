@@ -105,6 +105,8 @@ Destroy and recreate to change the configured initial size or add a test disk to
 
 To grow an attached test disk, stop the VM and call `instance.driver.resize_disk(state, size_mib)` with the new total size and the instance's Kitchen state. Keep `driver.disk_size_mib` at its original create-time value. UTM grows the owned QCOW2 image and rejects shrinking. Partition and filesystem growth are guest provisioning tasks.
 
+Kitchen checks the UTM drive ID and the file identity recorded at attachment. A VM with an older attachment record or a replaced image must be recreated before disk growth.
+
 ### Headless QEMU guests
 
 Set `driver.headless: true` to run a QEMU guest without a display window. Kitchen removes display devices and built-in serial terminals from the prepared VM. Other serial devices, such as pseudo-TTYs, remain available. UTM must stay open while the guest runs.
