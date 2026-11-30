@@ -111,6 +111,28 @@ class BoxPreparationSpec < Minitest::Test
     end
   end
 
+  def test_headless_removes_displays_and_only_builtin_serial_terminals
+    archive = build_box(display_devices: true)
+    @preparation.with_prepared_bundle(archive, name: "kitchen-console") do
+      refute @commands.any? { |args| args[1] == "-remove" || args[2] == "Display" }
+    end
+
+    @commands.clear
+    @preparation.with_prepared_bundle(archive, name: "kitchen-headless", headless: true) do
+      display_commands = @commands.select { |args| args[2] == "Display" }
+      assert_equal [["-replace", "Display", "-array"]], display_commands.map { |args| args[1..3] }
+      serial_commands = @commands.select { |args| args[1] == "-remove" }
+      assert_equal ["Serial.2", "Serial.0"], serial_commands.map { |args| args[2] }
+    end
+  end
+
+  def test_headless_rejects_apple_boxes
+    error = assert_raises(Kitchen::ActionFailed) do
+      @preparation.with_prepared_bundle(build_box(backend: "Apple"), name: "kitchen-test", headless: true) { flunk }
+    end
+    assert_match(/headless requires a QEMU box/, error.message)
+  end
+
   def test_requires_exactly_one_bundle
     [[], %w[one.utm two.utm]].each do |bundles|
       archive = build_box(bundles: bundles)
@@ -123,7 +145,8 @@ class BoxPreparationSpec < Minitest::Test
 
   private
 
-  def build_box(architecture: @architecture, bundles: ["box.utm"], network: false, existing_forwards: {})
+  def build_box(architecture: @architecture, bundles: ["box.utm"], network: false, existing_forwards: {},
+                backend: "QEMU", display_devices: false)
     fixture = Dir.mktmpdir("fixture-", @directory)
     File.write(File.join(fixture, "metadata.json"), JSON.generate(provider: "utm", architecture: architecture))
     if network
@@ -138,6 +161,10 @@ class BoxPreparationSpec < Minitest::Test
       end
       network_config = "<key>Network</key><array>#{adapters.join}</array>"
     end
+    if display_devices
+      serials = %w[Terminal Ptty Terminal].map { |mode| "<dict><key>Mode</key><string>#{mode}</string></dict>" }
+      display_config = "<key>Display</key><array><dict/></array><key>Serial</key><array>#{serials.join}</array>"
+    end
     bundles.each do |name|
       bundle = File.join(fixture, name)
       FileUtils.mkdir_p(bundle)
@@ -147,9 +174,10 @@ class BoxPreparationSpec < Minitest::Test
         <key>Name</key><string>original</string>
         <key>UUID</key><string>original</string>
         </dict>
-        <key>Backend</key><string>QEMU</string>
+        <key>Backend</key><string>#{backend}</string>
         <key>System</key><dict><key>CPUCount</key><integer>2</integer><key>MemorySize</key><integer>2048</integer></dict>
         #{network_config}
+        #{display_config}
         </dict></plist>
       PLIST
     end
@@ -162,6 +190,7 @@ class BoxPreparationSpec < Minitest::Test
     @commands << args
     if args.first == "/usr/bin/plutil" && !RUBY_PLATFORM.include?("darwin")
       return File.read(args.last) if args[1] == "-convert"
+      return if args[1] == "-remove" || args[2] == "Display"
       return if args[1] == "-insert"
       return if args[3] == "-integer"
 

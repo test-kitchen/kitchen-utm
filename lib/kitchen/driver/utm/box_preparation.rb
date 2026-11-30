@@ -13,7 +13,7 @@ module Kitchen
         @command = command
       end
 
-      def with_prepared_bundle(source, name:, ssh_forward_port: nil, cpus: nil, memory: nil)
+      def with_prepared_bundle(source, name:, ssh_forward_port: nil, cpus: nil, memory: nil, headless: false)
         unless File.file?(source) && File.extname(source) == ".box"
           raise Kitchen::ActionFailed, "driver.box must resolve to a readable Vagrant .box archive"
         end
@@ -38,7 +38,10 @@ module Kitchen
           @command.call("/usr/bin/plutil", "-replace", "Information.Name", "-string", name, plist)
           @command.call("/usr/bin/plutil", "-replace", "Information.UUID", "-string", SecureRandom.uuid.upcase, plist)
           apply_sizing(plist, cpus, memory)
-          prepare_network(plist, ssh_forward_port)
+          xml = @command.call("/usr/bin/plutil", "-convert", "xml1", "-o", "-", plist)
+          configuration = REXML::Document.new(xml).elements["plist/dict"]
+          prepare_headless(plist, configuration) if headless
+          prepare_network(plist, configuration, ssh_forward_port)
           yield bundle
         end
       rescue Kitchen::Box::LocalArchive::InvalidBox, SystemCallError => e
@@ -53,9 +56,27 @@ module Kitchen
         end
       end
 
-      def prepare_network(plist, ssh_forward_port)
-        xml = @command.call("/usr/bin/plutil", "-convert", "xml1", "-o", "-", plist)
-        configuration = REXML::Document.new(xml).elements["plist/dict"]
+      def prepare_headless(plist, configuration)
+        unless plist_value(configuration, "Backend")&.text == "QEMU"
+          raise Kitchen::ActionFailed, "driver.headless requires a QEMU box"
+        end
+
+        if plist_value(configuration, "Display")
+          @command.call("/usr/bin/plutil", "-replace", "Display", "-array", plist)
+        end
+        serials = plist_value(configuration, "Serial")
+        return unless serials
+        raise Kitchen::ActionFailed, "UTM bundle Serial must be an array" unless serials.name == "array"
+
+        devices = serials.elements.to_a
+        devices.each_index.reverse_each do |index|
+          next unless plist_value(devices[index], "Mode")&.text == "Terminal"
+
+          @command.call("/usr/bin/plutil", "-remove", "Serial.#{index}", plist)
+        end
+      end
+
+      def prepare_network(plist, configuration, ssh_forward_port)
         configure_ssh_forward(plist, configuration, ssh_forward_port) if ssh_forward_port
         adapters = plist_value(configuration, "Network")
         return unless adapters
