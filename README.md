@@ -63,6 +63,8 @@ suites:
 
 Configure authentication in the SSH transport. Leave `driver.ssh_host` and `driver.ssh_port` unset for forwarded instances. Destroy and recreate an existing instance to change its port.
 
+Kitchen can prepare multiple instances with `kitchen create all --concurrency=2`. The driver sends one start request at a time to the shared UTM process for the current macOS user. Box preparation and guest readiness checks can overlap, and both guests can run together after startup.
+
 ### Driver snapshot interface
 
 For an existing Kitchen instance, call `instance.driver.save_snapshot(name)`,

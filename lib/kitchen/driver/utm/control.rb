@@ -1,3 +1,4 @@
+require "etc"
 require "json"
 require "mixlib/shellout"
 
@@ -28,6 +29,23 @@ module Kitchen
       APPLESCRIPT
 
       private
+
+      def with_start_lock
+        flags = File::RDWR | File::CREAT | File::NOFOLLOW
+        File.open(start_lock_path, flags, 0o600) do |lock|
+          unless lock.flock(File::LOCK_EX)
+            raise ActionFailed, "Could not acquire the UTM startup lock"
+          end
+
+          yield
+        end
+      rescue SystemCallError => e
+        raise ActionFailed, "Could not use the UTM startup lock: #{e.message}"
+      end
+
+      def start_lock_path
+        File.join(Etc.systmpdir, "kitchen-utm-start-#{Process.uid}.lock")
+      end
 
       def command(*arguments, timeout: 30)
         process = Mixlib::ShellOut.new(*arguments, timeout: timeout)

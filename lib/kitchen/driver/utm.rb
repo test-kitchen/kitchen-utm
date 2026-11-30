@@ -50,8 +50,10 @@ module Kitchen
           checkpoint(state)
         end
         if %w[stopped paused].include?(status)
-          check_forward_port(forward_port) if forward_port && status == "stopped"
-          utmctl("start", uuid, timeout: 120)
+          with_start_lock do
+            check_forward_port(forward_port) if forward_port && status == "stopped"
+            utmctl("start", uuid, timeout: 120)
+          end
         end
         state[:hostname] = forward_port ? "127.0.0.1" : config[:ssh_host] || wait_for_ip(uuid)
         state[:port] = forward_port || config[:ssh_port] if forward_port || config[:ssh_port]
