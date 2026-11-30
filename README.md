@@ -33,6 +33,28 @@ Run `kitchen create`, `kitchen login` and `kitchen destroy`. Use `kitchen conver
 
 For a retained manifest, set `driver.box_manifest` and replace the local path with a map containing the exact box `name` and `version`. Kitchen selects and verifies the native UTM archive using its shared box cache.
 
+### Remote box archives
+
+With a Test Kitchen version that supports direct remote box URLs, set
+`box_url` for a platform or inherit a shared `box_url_template`. The template
+below uses the exact version from each platform's driver settings.
+
+```yaml
+driver:
+  name: utm
+  box_server: https://vagrantcloud.com
+  box_namespace: bento
+  box_url_template: "%{server}/%{namespace}/boxes/%{platform}/versions/%{version}/providers/%{provider}/%{arch}/vagrant.box"
+platforms:
+  - name: ubuntu-24.04
+    driver:
+      box_version: "202510.26.0"
+```
+
+A platform's explicit `box_url` overrides the template. Set `box_sha256` when
+you have the archive's expected SHA-256, or `box_bytes` to check the file
+size. Test Kitchen handles the download and cache, and UTM imports the archive.
+
 With a Test Kitchen version that supports live driver status, run `kitchen list --live` to see the UTM state for instances in the current project. The driver queries UTM by the recorded VM UUID, so a renamed VM still appears. An unavailable or invalid UTM inventory reports an unknown status.
 
 ### SSH over a forwarded port
