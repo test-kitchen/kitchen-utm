@@ -111,6 +111,34 @@ module Kitchen
         raise ActionFailed, "Could not resolve the configured utmctl path: #{e.message}"
       end
 
+      def update_vm_sizing(uuid, cpus:, memory:)
+        return unless cpus || memory
+
+        script = <<~APPLESCRIPT
+          on run argv
+            set vmID to item 1 of argv
+            set cpuOverride to item 2 of argv
+            set memoryOverride to item 3 of argv
+            set appPath to item 4 of argv
+            if appPath is "" then set appPath to POSIX path of (path to application id "com.utmapp.UTM")
+            using terms from application id "com.utmapp.UTM"
+              tell application appPath
+                set targetVM to virtual machine id vmID
+                if cpuOverride is "" then
+                  set overrides to {memory:(memoryOverride as integer)}
+                else if memoryOverride is "" then
+                  set overrides to {cpu cores:(cpuOverride as integer)}
+                else
+                  set overrides to {cpu cores:(cpuOverride as integer), memory:(memoryOverride as integer)}
+                end if
+                update configuration of targetVM with overrides
+              end tell
+            end using terms from
+          end run
+        APPLESCRIPT
+        command("/usr/bin/osascript", "-e", script, uuid, cpus.to_s, memory.to_s, utm_app_path)
+      end
+
       def import_vm(bundle)
         script = <<~APPLESCRIPT
           on run argv
