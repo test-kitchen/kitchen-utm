@@ -76,6 +76,9 @@ module Kitchen
 
       def register_shared_folder(uuid, folder)
         source = folder.fetch(:source)
+        unless canonical_share_path(source) == source
+          raise ActionFailed, "Synced folder path changed during setup: #{source}"
+        end
         FileUtils.mkdir_p(source) if folder.fetch(:create)
         raise ActionFailed, "Synced folder not found: #{source}" unless File.directory?(source)
 

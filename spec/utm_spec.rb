@@ -298,6 +298,22 @@ class UtmSpec < Minitest::Test
     end
   end
 
+  def test_does_not_create_share_directory_after_parent_path_changes
+    Dir.mktmpdir do |root|
+      intended = File.join(root, "intended")
+      other = File.join(root, "other")
+      FileUtils.mkdir_p([intended, other])
+      driver = SharedFolderProbe.new(kitchen_root: root, synced_folders: [["intended/new", "/fixtures", { create: true }]])
+      folder = driver.send(:shared_folder, @state)
+      File.rename(intended, File.join(root, "original"))
+      File.symlink(other, intended)
+
+      assert_raises(Kitchen::ActionFailed) { driver.send(:register_shared_folder, "ignored-uuid", folder) }
+      refute File.exist?(File.join(other, "new"))
+      assert_empty driver.events
+    end
+  end
+
   def test_validates_share_root_and_agent_timeout_before_import
     [{ target: "//..", timeout: 1 }, { target: "/fixtures", timeout: -1 }].each do |entry|
       driver = SharedFolderProbe.new(kitchen_root: Dir.tmpdir, ssh_host: "127.0.0.1", ip_timeout: entry[:timeout],
