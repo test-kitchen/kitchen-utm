@@ -65,6 +65,10 @@ Configure authentication in the SSH transport. Leave `driver.ssh_host` and `driv
 
 Kitchen can prepare multiple instances with `kitchen create all --concurrency=2`. The driver sends one start request at a time to the shared UTM process for the current macOS user. Box preparation and guest readiness checks can overlap, and both guests can run together after startup.
 
+### Driver suspend and resume
+
+The driver exposes `suspend(state)` and `resume(state)` for a Kitchen instance with a recorded UTM UUID. Suspend pauses a running guest in memory. Resume continues that guest from its paused state. Repeat requests for the same state succeed without a second UTM call. The driver keeps the instance's saved lifecycle and SSH settings so Kitchen can reconnect after resuming.
+
 ### Driver snapshot interface
 
 For an existing Kitchen instance, call `instance.driver.save_snapshot(name)`,
