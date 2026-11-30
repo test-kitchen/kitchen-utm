@@ -1,12 +1,10 @@
-require "fileutils"
 require "ipaddr"
 require "securerandom"
-require "tmpdir"
 require "kitchen"
-require "kitchen/box/local_archive"
 require "kitchen/box/source"
 require "kitchen/state_file"
 require_relative "utm/control"
+require_relative "utm/box_preparation"
 require_relative "utm/snapshots"
 
 module Kitchen
@@ -84,40 +82,9 @@ module Kitchen
       end
 
       def import_box(source, name)
-        unless File.file?(source) && File.extname(source) == ".box"
-          raise ActionFailed, "driver.box must resolve to a readable Vagrant .box archive"
-        end
-
-        Dir.mktmpdir("kitchen-utm-") do |directory|
-          metadata = Box::LocalArchive.new(source, provider: "utm").extract(directory) do |*args|
-            command(*args, timeout: 600)
-          end
-          validate_architecture(metadata)
-          bundles = Dir.glob(File.join(directory, "*.utm")).select do |path|
-            File.directory?(path) && !File.symlink?(path)
-          end
-          raise ActionFailed, "Expected one .utm bundle in the box" unless bundles.one?
-
-          bundle = File.join(directory, "#{name}.utm")
-          File.rename(bundles.first, bundle)
-          plist = File.join(bundle, "config.plist")
-          unless File.file?(plist) && !File.symlink?(plist)
-            raise ActionFailed, "UTM bundle is missing a regular config.plist"
-          end
-
-          command("/usr/bin/plutil", "-replace", "Information.Name", "-string", name, plist)
-          command("/usr/bin/plutil", "-replace", "Information.UUID", "-string", SecureRandom.uuid.upcase, plist)
+        UtmBoxPreparation.new(method(:command)).with_prepared_bundle(source, name: name) do |bundle|
           import_vm(bundle)
         end
-      rescue Box::LocalArchive::InvalidBox, SystemCallError => e
-        raise ActionFailed, e.message
-      end
-
-      def validate_architecture(metadata)
-        architecture = { "arm64" => "arm64", "aarch64" => "arm64", "x86_64" => "amd64" }.fetch(RbConfig::CONFIG.fetch("host_cpu"))
-        return if metadata["architecture"] == architecture
-
-        raise ActionFailed, "Expected a UTM #{architecture} box, got #{metadata['architecture'].inspect}"
       end
 
       def wait_for_ip(uuid)
