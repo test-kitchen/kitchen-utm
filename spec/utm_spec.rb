@@ -23,7 +23,7 @@ class UtmSpec < Minitest::Test
       "fixture.box"
     end
 
-    def import_box(_, name)
+    def import_box(_, name, _folder)
       uuid = "ab2900f1-9f65-4091-83ac-f86601e01773"
       @vms << [uuid, "stopped", name]
       @events << [:import, uuid]
@@ -79,6 +79,14 @@ class UtmSpec < Minitest::Test
       raise Kitchen::ActionFailed, "simulated attachment failure" if fail_attachment
 
       "test-drive"
+    end
+  end
+
+  class SharedFolderProbe < FakeUtm
+    private
+
+    def update_shared_folder(uuid, source)
+      @events << [:register_share, uuid, source]
     end
   end
 
@@ -240,6 +248,34 @@ class UtmSpec < Minitest::Test
     assert_match(/destroy before changing driver.headless/, error.message)
     driver.destroy(@state)
     refute @state.key?(:utm_headless)
+  end
+
+  def test_registers_a_readonly_share_before_start_and_mounts_afterward
+    Dir.mktmpdir do |root|
+      driver = SharedFolderProbe.new(kitchen_root: root, ssh_host: "127.0.0.1",
+                                     synced_folders: [["data", "/mnt/fixtures", { create: true, readonly: true }]])
+      driver.create(@state)
+
+      uuid = @state.fetch(:utm_uuid)
+      assert File.directory?(File.join(root, "data"))
+      assert_equal "/mnt/fixtures", @state.fetch(:utm_shared_folder).fetch(:target)
+      register = driver.events.index([:register_share, uuid, File.realpath(File.join(root, "data"))])
+      assert_equal ["start", uuid], driver.events[register + 1]
+      assert_equal ["exec", uuid], driver.events[register + 2].first(2)
+      assert_equal ["/mnt/fixtures", "ro"], driver.events[register + 2].last(2)
+
+      error = assert_raises(Kitchen::ActionFailed) { SharedFolderProbe.new.create(@state) }
+      assert_match(/destroy before changing driver.synced_folders/, error.message)
+      driver.destroy(@state)
+      refute @state.key?(:utm_shared_folder)
+      assert File.directory?(File.join(root, "data"))
+    end
+  end
+
+  def test_rejects_multiple_active_synced_folders_before_import
+    driver = SharedFolderProbe.new(synced_folders: [["fixtures", "/fixtures"], ["results", "/results"]])
+    assert_raises(Kitchen::ActionFailed) { driver.create(@state) }
+    assert_empty driver.events
   end
 
   def test_checkpoints_disposable_disk_before_first_boot_and_reuses_it

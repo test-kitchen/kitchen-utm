@@ -73,6 +73,25 @@ module Kitchen
         command("/usr/bin/osascript", "-e", script, uuid, cpus.to_s, memory.to_s, utm_app_path)
       end
 
+      def update_shared_folder(uuid, source)
+        script = <<~APPLESCRIPT
+          on run argv
+            set vmID to item 1 of argv
+            set shareTarget to POSIX file (item 2 of argv)
+            set appPath to item 3 of argv
+            if appPath is "" then set appPath to POSIX path of (path to application id "com.utmapp.UTM")
+            using terms from application id "com.utmapp.UTM"
+              tell application appPath
+                set targetVM to virtual machine id vmID
+                if status of targetVM is not stopped then error "UTM synced folder setup requires a stopped VM"
+                update registry of targetVM with {shareTarget}
+              end tell
+            end using terms from
+          end run
+        APPLESCRIPT
+        command("/usr/bin/osascript", "-e", script, uuid, source, utm_app_path)
+      end
+
       def attach_blank_disk(uuid, size_mib)
         script = <<~APPLESCRIPT
           on run argv
