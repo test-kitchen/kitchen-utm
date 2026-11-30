@@ -9,8 +9,8 @@ class UtmSnapshotsSpec < Minitest::Test
     attr_accessor :vm_status, :snapshot_output
     attr_reader :calls, :state_at_restore
 
-    def initialize(directory)
-      super(kitchen_root: directory)
+    def initialize(directory, utmctl: "/bin/sh")
+      super(kitchen_root: directory, utmctl: utmctl)
       @calls = []
       @vm_status = "stopped"
     end
@@ -26,8 +26,8 @@ class UtmSnapshotsSpec < Minitest::Test
     end
 
     def command(*arguments, timeout:)
-      executable, flag, script, operation, uuid, argument = arguments
-      @calls << [executable, flag, script, operation, uuid, argument, timeout]
+      operation = arguments.fetch(3)
+      @calls << arguments + [timeout]
       @state_at_restore = snapshot_state_file.read if operation == "restore"
       %w[save list].include?(operation) ? snapshot_output : "[]"
     end
@@ -57,7 +57,28 @@ class UtmSnapshotsSpec < Minitest::Test
     assert_equal ["/usr/bin/osascript", "-e"], save.first(2)
     refute_includes save.fetch(2), @name
     assert_equal ["save", VM_ID, @name], save[3, 3]
+    assert_equal "", save.fetch(6)
     assert_equal @state, @state_file.read
+  end
+
+  def test_snapshot_operations_target_the_app_of_the_configured_executable
+    app = File.join(File.realpath(@root), "Alternate UTM.app")
+    executable = File.join(app, "Contents", "MacOS", "utmctl")
+    FileUtils.mkdir_p(File.dirname(executable))
+    File.write(executable, "#!/bin/sh\n")
+    File.chmod(0o755, executable)
+    symlink = File.join(@root, "utmctl-link")
+    File.symlink(executable, symlink)
+    driver = FakeDriver.new(@root, utmctl: symlink)
+    driver.snapshot_output = @driver.snapshot_output
+
+    driver.save_snapshot(@name)
+    driver.list_snapshots
+    driver.restore_snapshot(SNAPSHOT_ID)
+    driver.delete_snapshot(SNAPSHOT_ID)
+
+    assert_equal %w[save list list restore list delete], driver.calls.map { |call| call.fetch(3) }
+    assert_equal [app], driver.calls.map { |call| call.fetch(6) }.uniq
   end
 
   def test_restore_clears_transport_and_progress_before_switch
