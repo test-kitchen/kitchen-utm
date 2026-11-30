@@ -11,6 +11,7 @@ require "net/ssh"
 require_relative "utm/control"
 require_relative "utm/box_preparation"
 require_relative "utm/disk_attachment"
+require_relative "utm/shared_folder"
 require_relative "utm/snapshots"
 
 module Kitchen
@@ -18,6 +19,7 @@ module Kitchen
     class Utm < Base
       include Box::Source
       include UtmControl
+      include UtmSharedFolder
       include UtmSnapshots
 
       default_config :utmctl, "/Applications/UTM.app/Contents/MacOS/utmctl"
@@ -31,6 +33,7 @@ module Kitchen
       default_config :memory
       default_config :headless, false
       default_config :disk_size_mib
+      default_config :synced_folders, []
       default_config :ip_timeout, 180
       default_config :graceful_halt_timeout, 60
       default_config :reboot_timeout, 180
@@ -42,17 +45,18 @@ module Kitchen
         validate_sizing
         validate_headless(state)
         validate_disk_size(state, require_attached: false)
+        folder = shared_folder(state)
         forward_port = validate_ssh_forward(state)
-        discovery_timeout = ip_discovery_timeout unless forward_port || config[:ssh_host]
+        discovery_timeout = ip_discovery_timeout if folder || !(forward_port || config[:ssh_host])
         vm = managed_vm(state)
         unless vm
           if state[:utm_uuid]
             raise ActionFailed, "UTM cannot find the saved VM. Run kitchen destroy before recreating it."
           end
 
-          prepare_identity(state, forward_port)
+          prepare_identity(state, forward_port, folder)
           source = box_source("utm", state) { checkpoint(state) }
-          state[:utm_uuid] = import_box(source, state.fetch(:utm_name))
+          state[:utm_uuid] = import_box(source, state.fetch(:utm_name), folder)
           checkpoint(state)
           vm = managed_vm(state)
           raise ActionFailed, "UTM did not register the imported VM" unless vm
@@ -67,9 +71,11 @@ module Kitchen
         if %w[stopped paused].include?(status)
           with_start_lock do
             check_forward_port(forward_port) if forward_port && status == "stopped"
+            register_shared_folder(uuid, folder) if folder && status == "stopped"
             utmctl("start", uuid, timeout: 120)
           end
         end
+        mount_shared_folder(uuid, folder, discovery_timeout) if folder
         configure_endpoint(state, uuid, forward_port, discovery_timeout)
       end
 
@@ -84,7 +90,7 @@ module Kitchen
         end
         release_box_source(state)
         %i[utm_uuid utm_name utm_ssh_forward_port utm_headless hostname port].each { |key| state.delete(key) }
-        %i[utm_disk_size_mib utm_disk_attachment_started utm_blank_disk_id].each { |key| state.delete(key) }
+        %i[utm_disk_size_mib utm_disk_attachment_started utm_blank_disk_id utm_shared_folder].each { |key| state.delete(key) }
       end
 
       def status(state)
@@ -111,6 +117,7 @@ module Kitchen
       def resume(state)
         validate_headless(state)
         validate_disk_size(state)
+        shared_folder(state)
         change_suspend_state(state, "start", from: "paused", to: "started")
       end
 
@@ -139,8 +146,9 @@ module Kitchen
         validate_sizing
         validate_headless(state)
         validate_disk_size(state)
+        folder = shared_folder(state)
         forward_port = validate_ssh_forward(state)
-        discovery_timeout = ip_discovery_timeout unless forward_port || config[:ssh_host]
+        discovery_timeout = ip_discovery_timeout if folder || !(forward_port || config[:ssh_host])
         halt(state)
         state.delete(:hostname)
         state.delete(:port)
@@ -151,15 +159,18 @@ module Kitchen
 
           check_forward_port(forward_port) if forward_port
           update_vm_sizing(id, cpus: config[:cpus], memory: config[:memory])
+          register_shared_folder(id, folder) if folder
           utmctl("start", id, timeout: 120)
           id
         end
+        mount_shared_folder(uuid, folder, discovery_timeout) if folder
         configure_endpoint(state, uuid, forward_port, discovery_timeout)
       end
 
       def reboot(state)
         validate_headless(state)
         validate_disk_size(state)
+        folder = shared_folder(state)
         timeout = Float(config[:reboot_timeout], exception: false)
         unless timeout&.finite? && timeout.positive?
           raise ActionFailed, "driver.reboot_timeout must be a positive, finite number of seconds"
@@ -170,7 +181,7 @@ module Kitchen
 
         forward_port = validate_ssh_forward(state)
         discover_endpoint = !(forward_port || config[:ssh_host])
-        discovery_timeout = ip_discovery_timeout if discover_endpoint
+        discovery_timeout = ip_discovery_timeout if folder || discover_endpoint
         marker = "/var/tmp/kitchen-utm-reboot-#{SecureRandom.uuid}"
         boot_id = "/proc/sys/kernel/random/boot_id"
         submit = "set -C; umask 077; cat #{boot_id} > #{marker} && " \
@@ -206,6 +217,7 @@ module Kitchen
         state.delete(:port)
         state[:port] = connection_state[:port] if connection_state.key?(:port)
         remove_reboot_marker(connection_state, marker)
+        mount_shared_folder(uuid, folder, discovery_timeout) if folder
       rescue Timeout::Error
         raise ActionFailed, "UTM VM #{uuid} did not confirm a new guest boot within #{timeout} seconds"
       rescue Kitchen::Transport::TransportFailed, Net::SSH::Exception, IOError, SystemCallError => e
@@ -417,13 +429,14 @@ module Kitchen
         raise ActionFailed, "Cannot use SSH forwarding port #{port}: #{e.message}"
       end
 
-      def prepare_identity(state, forward_port)
+      def prepare_identity(state, forward_port, folder)
         return if state[:utm_name]
 
         state[:utm_name] = "kitchen-#{SecureRandom.uuid}"
         state[:utm_ssh_forward_port] = forward_port if forward_port
         state[:utm_headless] = true if config[:headless]
         state[:utm_disk_size_mib] = config[:disk_size_mib] if config[:disk_size_mib]
+        state[:utm_shared_folder] = folder if folder
         checkpoint(state)
       end
 
@@ -446,10 +459,11 @@ module Kitchen
         matches.first
       end
 
-      def import_box(source, name)
+      def import_box(source, name, folder)
         preparation = UtmBoxPreparation.new(method(:command))
         preparation.with_prepared_bundle(source, name: name, ssh_forward_port: config[:ssh_forward_port],
-                                         cpus: config[:cpus], memory: config[:memory], headless: config[:headless]) do |bundle|
+                                         cpus: config[:cpus], memory: config[:memory], headless: config[:headless],
+                                         shared_folder_readonly: folder&.fetch(:readonly)) do |bundle|
           import_vm(bundle)
         end
       end

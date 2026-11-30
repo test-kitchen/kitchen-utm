@@ -85,6 +85,20 @@ platforms:
       memory: 1536
 ```
 
+### Synced folders
+
+A QEMU Linux guest can mount one host directory through VirtFS. The guest needs the QEMU guest agent, 9p kernel support and the usual Linux mount utilities. Use a dedicated, empty guest mount directory. `driver.ip_timeout` sets how long Kitchen waits for the guest agent and mount.
+
+```yaml
+driver:
+  synced_folders:
+    - ["./fixtures", "/mnt/fixtures", { readonly: true }]
+```
+
+Host paths are relative to the Kitchen project. Use `%{instance_name}` in the path to give each guest its own directory. Use `create: true` to create a missing host directory or `disabled: true` to skip an entry. Shares are writable by default. Use a dedicated directory and set `readonly: true` if the guest only needs to read it.
+
+Destroy and recreate the VM to change the share configuration. Destroy preserves the host directory and its contents.
+
 ### Additional test disk
 
 Set `driver.disk_size_mib` to attach one unformatted VirtIO disk to a QEMU VM before its first boot. Use a positive integer in MiB. A stopped VM gets a disk created by UTM inside its own bundle. The box's existing drives stay attached. Kitchen destroys the test disk with the VM.

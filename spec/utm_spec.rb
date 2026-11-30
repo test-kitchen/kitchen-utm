@@ -24,7 +24,7 @@ class UtmSpec < Minitest::Test
       "fixture.box"
     end
 
-    def import_box(_, name)
+    def import_box(_, name, _folder)
       uuid = "ab2900f1-9f65-4091-83ac-f86601e01773"
       @vms << [uuid, "stopped", name]
       @events << [:import, uuid]
@@ -80,6 +80,14 @@ class UtmSpec < Minitest::Test
       raise Kitchen::ActionFailed, "simulated attachment failure" if fail_attachment
 
       "test-drive"
+    end
+  end
+
+  class SharedFolderProbe < FakeUtm
+    private
+
+    def update_shared_folder(uuid, source)
+      @events << [:register_share, uuid, source]
     end
   end
 
@@ -248,6 +256,88 @@ class UtmSpec < Minitest::Test
     assert_match(/destroy before changing driver.headless/, error.message)
     driver.destroy(@state)
     refute @state.key?(:utm_headless)
+  end
+
+  def test_registers_a_readonly_share_before_start_and_mounts_afterward
+    Dir.mktmpdir do |root|
+      driver = SharedFolderProbe.new(kitchen_root: root, ssh_host: "127.0.0.1",
+                                     synced_folders: [["data", "/mnt/fixtures", { create: true, readonly: true }]])
+      driver.create(@state)
+
+      uuid = @state.fetch(:utm_uuid)
+      assert File.directory?(File.join(root, "data"))
+      assert_equal "/mnt/fixtures", @state.fetch(:utm_shared_folder).fetch(:target)
+      register = driver.events.index([:register_share, uuid, File.realpath(File.join(root, "data"))])
+      assert_equal ["start", uuid], driver.events[register + 1]
+      assert_equal ["exec", uuid, "--cmd", "/bin/true"], driver.events[register + 2]
+      assert_equal ["exec", uuid], driver.events[register + 3].first(2)
+      assert_equal ["/mnt/fixtures", "ro"], driver.events[register + 3].last(2)
+
+      error = assert_raises(Kitchen::ActionFailed) { SharedFolderProbe.new.create(@state) }
+      assert_match(/destroy before changing driver.synced_folders/, error.message)
+      driver.destroy(@state)
+      refute @state.key?(:utm_shared_folder)
+      assert File.directory?(File.join(root, "data"))
+    end
+  end
+
+  def test_rejects_multiple_active_synced_folders_before_import
+    driver = SharedFolderProbe.new(synced_folders: [["fixtures", "/fixtures"], ["results", "/results"]])
+    assert_raises(Kitchen::ActionFailed) { driver.create(@state) }
+    assert_empty driver.events
+  end
+
+  def test_rejects_retargeted_synced_folder_before_touching_vm
+    Dir.mktmpdir do |root|
+      intended = File.join(root, "intended")
+      other = File.join(root, "other")
+      FileUtils.mkdir_p([intended, other])
+      alias_path = File.join(root, "alias")
+      File.symlink(intended, alias_path)
+      driver = SharedFolderProbe.new(kitchen_root: root, ssh_host: "127.0.0.1", synced_folders: [["alias", "/fixtures"]])
+      driver.create(@state)
+
+      File.unlink(alias_path)
+      File.symlink(other, alias_path)
+      event_count = driver.events.size
+      error = assert_raises(Kitchen::ActionFailed) { driver.create(@state) }
+      assert_match(/destroy before changing driver.synced_folders/, error.message)
+      assert_equal event_count, driver.events.size
+    end
+  end
+
+  def test_does_not_create_share_directory_after_parent_path_changes
+    Dir.mktmpdir do |root|
+      intended = File.join(root, "intended")
+      other = File.join(root, "other")
+      FileUtils.mkdir_p([intended, other])
+      driver = SharedFolderProbe.new(kitchen_root: root, synced_folders: [["intended/new", "/fixtures", { create: true }]])
+      folder = driver.send(:shared_folder, @state)
+      File.rename(intended, File.join(root, "original"))
+      File.symlink(other, intended)
+
+      assert_raises(Kitchen::ActionFailed) { driver.send(:register_shared_folder, "ignored-uuid", folder) }
+      refute File.exist?(File.join(other, "new"))
+      assert_empty driver.events
+    end
+  end
+
+  def test_validates_share_root_and_agent_timeout_before_import
+    [{ target: "//..", timeout: 1 }, { target: "/fixtures", timeout: -1 }].each do |entry|
+      driver = SharedFolderProbe.new(kitchen_root: Dir.tmpdir, ssh_host: "127.0.0.1", ip_timeout: entry[:timeout],
+                                     synced_folders: [["data", entry[:target]]])
+      assert_raises(Kitchen::ActionFailed) { driver.create(@state) }
+      assert_empty driver.events
+    end
+  end
+
+  def test_utm_command_failure_is_valid_utf8_for_kitchen_logging
+    error = assert_raises(Kitchen::ActionFailed) do
+      @driver.send(:command, "/bin/sh", "-c", "printf 'UTM isn’t ready\\377' >&2; exit 1")
+    end
+    assert_equal Encoding::UTF_8, error.message.encoding
+    assert error.message.valid_encoding?
+    assert_includes error.message, "UTM isn’t ready"
   end
 
   def test_checkpoints_disposable_disk_before_first_boot_and_reuses_it

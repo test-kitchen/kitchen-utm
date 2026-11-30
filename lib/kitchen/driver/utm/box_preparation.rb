@@ -14,7 +14,8 @@ module Kitchen
         @command = command
       end
 
-      def with_prepared_bundle(source, name:, ssh_forward_port: nil, cpus: nil, memory: nil, headless: false)
+      def with_prepared_bundle(source, name:, ssh_forward_port: nil, cpus: nil, memory: nil, headless: false,
+                               shared_folder_readonly: nil)
         unless File.file?(source) && File.extname(source) == ".box"
           raise Kitchen::ActionFailed, "driver.box must resolve to a readable Vagrant .box archive"
         end
@@ -43,6 +44,7 @@ module Kitchen
           configuration = REXML::Document.new(xml).elements["plist/dict"]
           prepare_headless(plist, configuration) if headless
           prepare_network(plist, configuration, ssh_forward_port)
+          prepare_shared_folder(plist, configuration, shared_folder_readonly) unless shared_folder_readonly.nil?
           yield bundle
         end
       rescue Kitchen::Box::LocalArchive::InvalidBox, SystemCallError => e
@@ -90,6 +92,18 @@ module Kitchen
           address = bytes.map { |byte| "%02X" % byte }.join(":")
           @command.call("/usr/bin/plutil", "-replace", "Network.#{index}.MacAddress", "-string", address, plist)
         end
+      end
+
+      def prepare_shared_folder(plist, configuration, readonly)
+        unless plist_value(configuration, "Backend")&.text == "QEMU"
+          raise Kitchen::ActionFailed, "driver.synced_folders requires a QEMU box"
+        end
+
+        unless plist_value(configuration, "Sharing")
+          @command.call("/usr/bin/plutil", "-insert", "Sharing", "-dictionary", plist)
+        end
+        @command.call("/usr/bin/plutil", "-replace", "Sharing.DirectoryShareMode", "-string", "VirtFS", plist)
+        @command.call("/usr/bin/plutil", "-replace", "Sharing.DirectoryShareReadOnly", "-bool", readonly.to_s, plist)
       end
 
       def configure_ssh_forward(plist, configuration, port)
