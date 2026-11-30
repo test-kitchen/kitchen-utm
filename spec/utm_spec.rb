@@ -375,6 +375,7 @@ class UtmSpec < Minitest::Test
 
     error = assert_raises(Kitchen::ActionFailed) { driver.reboot(utm_uuid: uuid) }
     assert_match(/did not confirm a new guest boot/, error.message)
+    assert_equal 1, driver.closed_connections
     assert_operator Process.clock_gettime(Process::CLOCK_MONOTONIC) - start, :<, 0.75
   end
 

@@ -169,7 +169,8 @@ module Kitchen
 
       def cleanup_guest_connection(transport, deadline)
         remaining = deadline - Process.clock_gettime(Process::CLOCK_MONOTONIC)
-        Timeout.timeout(remaining) { transport.cleanup! } if remaining.positive?
+        cleanup_timeout = remaining.positive? ? remaining : 0.2
+        Timeout.timeout(cleanup_timeout) { transport.cleanup! }
       rescue Timeout::Error, Kitchen::Transport::TransportFailed, Net::SSH::Exception, IOError, SystemCallError
         nil
       end
