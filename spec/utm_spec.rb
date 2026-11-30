@@ -312,6 +312,16 @@ class UtmSpec < Minitest::Test
     end
   end
 
+  def test_rejects_disk_byte_size_overflow_before_creating_vm
+    driver = FakeUtm.new(disk_size_mib: Kitchen::Driver::Utm::MAX_DISK_SIZE_MIB + 1)
+
+    error = assert_raises(Kitchen::ActionFailed) { driver.create(@state) }
+
+    assert_match(/driver\.disk_size_mib must be an integer/, error.message)
+    assert_empty driver.events
+    assert_empty @state
+  end
+
   def test_start_holds_shared_lock_and_failure_releases_it
     Dir.mktmpdir do |directory|
       driver = StartLockProbe.new

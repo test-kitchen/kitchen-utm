@@ -35,6 +35,7 @@ module Kitchen
       default_config :reboot_timeout, 180
 
       INTERRUPTED_DISK_ATTACHMENT = "UTM disk attachment was interrupted. Run kitchen destroy before recreating it.".freeze
+      MAX_DISK_SIZE_MIB = (2**63 - 1) / (1024 * 1024)
 
       def create(state)
         validate_sizing
@@ -315,8 +316,8 @@ module Kitchen
 
       def validate_disk_size(state, require_attached: true)
         size = config[:disk_size_mib]
-        unless size.nil? || (size.is_a?(Integer) && size.positive?)
-          raise ActionFailed, "driver.disk_size_mib must be a positive integer in MiB"
+        unless size.nil? || valid_disk_size?(size)
+          raise ActionFailed, "driver.disk_size_mib must be an integer from 1 to #{MAX_DISK_SIZE_MIB} MiB"
         end
         if (state[:utm_name] || state[:utm_uuid]) && size != state[:utm_disk_size_mib]
           raise ActionFailed, "Run kitchen destroy before changing driver.disk_size_mib"
@@ -331,6 +332,10 @@ module Kitchen
         return if !record && state[:utm_blank_disk_id]
 
         raise ActionFailed, "Run kitchen create to attach the Kitchen disk before powering on the VM"
+      end
+
+      def valid_disk_size?(size)
+        size.is_a?(Integer) && (1..MAX_DISK_SIZE_MIB).cover?(size)
       end
 
       def prepare_blank_disk(state, uuid, status)
