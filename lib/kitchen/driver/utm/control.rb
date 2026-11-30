@@ -28,10 +28,14 @@ module Kitchen
       def command(*arguments, timeout: 30)
         process = Mixlib::ShellOut.new(*arguments, timeout: timeout)
         process.run_command
+        if process.error?
+          [process.stdout, process.stderr].each { |stream| stream.force_encoding(Encoding::UTF_8).scrub! }
+        end
         process.error!
         process.stdout.strip
       rescue Mixlib::ShellOut::ShellCommandFailed, Mixlib::ShellOut::CommandTimeout, SystemCallError => e
-        raise ActionFailed, "#{File.basename(arguments.first)} #{arguments[1]} failed: #{e.message}"
+        detail = e.message.dup.force_encoding(Encoding::UTF_8).scrub
+        raise ActionFailed, "#{File.basename(arguments.first)} #{arguments[1]} failed: #{detail}"
       end
 
       def utmctl(*arguments, timeout: 30)

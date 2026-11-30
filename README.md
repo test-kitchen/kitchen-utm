@@ -73,6 +73,20 @@ The driver exposes `suspend(state)` and `resume(state)` for a Kitchen instance w
 
 `reload(state)` halts the existing VM, applies the configured CPU and memory overrides, restarts the same VM and refreshes its SSH endpoint. Omitted settings retain the stopped VM's current values. A caller persisting Kitchen state should save the updated endpoint after a successful reload.
 
+### Driver snapshot interface
+
+For an existing Kitchen instance, call `instance.driver.save_snapshot(name)`,
+`list_snapshots`, `restore_snapshot(id)` or `delete_snapshot(id)`. Save and list
+return snapshot records with an ID, display name, running state flag and missing
+data flag. Restore and delete take the snapshot ID from those records.
+
+Snapshot operations use UTM's AppleScript interface. See the
+[UTM snapshot requirements](https://docs.getutm.app/advanced/snapshots/) for
+supported backends and guest disk types. Shut down the VM before restoring and
+wait for any other Kitchen action on the same instance to finish.
+Restore clears Kitchen's recorded action and SSH endpoint. Run `kitchen create`
+on the same instance to start it again and resolve its endpoint.
+
 ## Release status
 
 The first public release is pending shared remote-box support in a released version of Test Kitchen. A locally built gem is a development artifact.
