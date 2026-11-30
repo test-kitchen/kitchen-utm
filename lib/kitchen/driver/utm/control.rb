@@ -32,10 +32,14 @@ module Kitchen
       def command(*arguments, timeout: 30)
         process = Mixlib::ShellOut.new(*arguments, timeout: timeout)
         process.run_command
+        if process.error?
+          [process.stdout, process.stderr].each { |stream| stream.force_encoding(Encoding::UTF_8).scrub! }
+        end
         process.error!
         process.stdout.strip
       rescue Mixlib::ShellOut::ShellCommandFailed, Mixlib::ShellOut::CommandTimeout, SystemCallError => e
-        raise ActionFailed, "#{File.basename(arguments.first)} #{arguments[1]} failed: #{e.message}"
+        detail = e.message.dup.force_encoding(Encoding::UTF_8).scrub
+        raise ActionFailed, "#{File.basename(arguments.first)} #{arguments[1]} failed: #{detail}"
       end
 
       def utmctl(*arguments, timeout: 30)
@@ -65,11 +69,27 @@ module Kitchen
 
       def utm_app_path
         tool = config[:utmctl]
-        resolved = File.realpath(tool)
+        unless tool.is_a?(String) && !tool.empty? && !tool.include?("\0")
+          raise ActionFailed, "Could not resolve the configured utmctl path: expected a non-empty executable path"
+        end
+
+        candidates = if tool.include?(File::SEPARATOR)
+                       [tool]
+                     else
+                       search_path = ENV.fetch("PATH", "/usr/bin:/bin")
+                       search_path = "." if search_path.empty?
+                       search_path.split(File::PATH_SEPARATOR, -1).map do |directory|
+                         File.join(directory.empty? ? "." : directory, tool)
+                       end
+                     end
+        executable = candidates.find { |path| File.file?(path) && File.executable?(path) }
+        unless executable
+          raise ActionFailed, "Could not resolve the configured utmctl path: #{tool.inspect} is not an executable file"
+        end
+
+        resolved = File.realpath(executable)
         resolved[%r{\A(.+\.app)/Contents/MacOS/[^/]+\z}, 1].to_s
-      rescue Errno::ENOENT
-        tool[%r{\A(.+\.app)/Contents/MacOS/[^/]+\z}, 1].to_s
-      rescue SystemCallError => e
+      rescue SystemCallError, ArgumentError => e
         raise ActionFailed, "Could not resolve the configured utmctl path: #{e.message}"
       end
 
