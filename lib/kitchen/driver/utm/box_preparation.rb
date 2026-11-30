@@ -1,5 +1,8 @@
+require "json"
 require "rbconfig"
+require "rexml/document"
 require "securerandom"
+require "socket"
 require "tmpdir"
 require "kitchen/box/local_archive"
 require "kitchen/errors"
@@ -11,7 +14,7 @@ module Kitchen
         @command = command
       end
 
-      def with_prepared_bundle(source, name:)
+      def with_prepared_bundle(source, name:, ssh_forward_port: nil)
         unless File.file?(source) && File.extname(source) == ".box"
           raise Kitchen::ActionFailed, "driver.box must resolve to a readable Vagrant .box archive"
         end
@@ -35,6 +38,7 @@ module Kitchen
 
           @command.call("/usr/bin/plutil", "-replace", "Information.Name", "-string", name, plist)
           @command.call("/usr/bin/plutil", "-replace", "Information.UUID", "-string", SecureRandom.uuid.upcase, plist)
+          prepare_network(plist, ssh_forward_port)
           yield bundle
         end
       rescue Kitchen::Box::LocalArchive::InvalidBox, SystemCallError => e
@@ -42,6 +46,74 @@ module Kitchen
       end
 
       private
+
+      def prepare_network(plist, ssh_forward_port)
+        xml = @command.call("/usr/bin/plutil", "-convert", "xml1", "-o", "-", plist)
+        configuration = REXML::Document.new(xml).elements["plist/dict"]
+        configure_ssh_forward(plist, configuration, ssh_forward_port) if ssh_forward_port
+        adapters = plist_value(configuration, "Network")
+        return unless adapters
+
+        raise Kitchen::ActionFailed, "UTM bundle Network must be an array" unless adapters.name == "array"
+
+        adapters.elements.each_with_index do |_, index|
+          bytes = SecureRandom.random_bytes(6).bytes
+          bytes[0] = (bytes[0] & 0xfc) | 0x02
+          address = bytes.map { |byte| "%02X" % byte }.join(":")
+          @command.call("/usr/bin/plutil", "-replace", "Network.#{index}.MacAddress", "-string", address, plist)
+        end
+      end
+
+      def configure_ssh_forward(plist, configuration, port)
+        backend = plist_value(configuration, "Backend")
+        adapters = plist_value(configuration, "Network")
+        networks = adapters&.elements&.to_a("dict") || []
+        index = networks.index do |adapter|
+          plist_value(adapter, "Mode")&.text == "Emulated"
+        end
+        unless backend&.text == "QEMU" && index
+          raise Kitchen::ActionFailed, "driver.ssh_forward_port requires a QEMU box with an Emulated VLAN adapter"
+        end
+
+        path = "Network.#{index}.PortForward"
+        rule = {
+          Protocol: "TCP", HostAddress: "127.0.0.1", HostPort: port,
+          GuestAddress: "", GuestPort: 22,
+        }
+        if networks.any? { |adapter| conflicts_with_ssh_forward?(adapter, port) }
+          raise Kitchen::ActionFailed, "SSH forwarding port #{port} is already configured in the UTM box"
+        end
+
+        forwards = plist_value(networks.fetch(index), "PortForward")
+        count = forwards ? forwards.elements.to_a.size : 0
+        @command.call("/usr/bin/plutil", "-insert", path, "-array", plist) unless forwards
+        @command.call("/usr/bin/plutil", "-insert", "#{path}.#{count}", "-json", JSON.generate(rule), plist)
+      end
+
+      def conflicts_with_ssh_forward?(adapter, port)
+        return false unless plist_value(adapter, "Mode")&.text == "Emulated"
+
+        forwards = plist_value(adapter, "PortForward")
+        forwards&.elements&.to_a("dict")&.any? do |rule|
+          plist_value(rule, "Protocol")&.text == "TCP" &&
+            plist_value(rule, "HostPort")&.text == port.to_s &&
+            overlaps_loopback?(plist_value(rule, "HostAddress")&.text.to_s.strip)
+        end
+      end
+
+      def overlaps_loopback?(address)
+        return true if address.empty?
+
+        # QEMU's IPv4 forwarding parser accepts legacy numeric forms such as 127.1.
+        numeric = Addrinfo.getaddrinfo(address, nil, :INET, :STREAM, 0, Socket::AI_NUMERICHOST).first&.ip_address
+        %w[0.0.0.0 127.0.0.1].include?(numeric)
+      rescue SocketError
+        false
+      end
+
+      def plist_value(dictionary, name)
+        dictionary.elements.to_a("key").find { |key| key.text == name }&.next_element
+      end
 
       def validate_architecture(metadata)
         architecture = { "arm64" => "arm64", "aarch64" => "arm64", "x86_64" => "amd64" }.fetch(RbConfig::CONFIG.fetch("host_cpu"))

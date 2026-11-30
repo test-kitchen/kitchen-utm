@@ -35,6 +35,22 @@ For a retained manifest, set `driver.box_manifest` and replace the local path wi
 
 With a Test Kitchen version that supports live driver status, run `kitchen list --live` to see the UTM state for instances in the current project. The driver queries UTM by the recorded VM UUID, so a renamed VM still appears. An unavailable or invalid UTM inventory reports an unknown status.
 
+### SSH over a forwarded port
+
+For a QEMU box with an Emulated VLAN network adapter, set `driver.ssh_forward_port` to forward a local TCP port on `127.0.0.1` to guest port 22. Kitchen uses that endpoint without guest-agent IP discovery. Use a distinct, available port for each concurrently running instance.
+
+```yaml
+suites:
+  - name: default
+    driver:
+      ssh_forward_port: 23221
+  - name: second
+    driver:
+      ssh_forward_port: 23222
+```
+
+Configure authentication in the SSH transport. Leave `driver.ssh_host` and `driver.ssh_port` unset for forwarded instances. Destroy and recreate an existing instance to change its port.
+
 ### Driver snapshot interface
 
 For an existing Kitchen instance, call `instance.driver.save_snapshot(name)`,

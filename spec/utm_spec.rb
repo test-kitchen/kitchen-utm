@@ -6,8 +6,8 @@ class UtmSpec < Minitest::Test
     attr_reader :events
     attr_accessor :vms
 
-    def initialize
-      super(ssh_host: "127.0.0.1", ssh_port: 2222)
+    def initialize(config = { ssh_host: "127.0.0.1", ssh_port: 2222 })
+      super(config)
       @events = []
       @vms = []
     end
@@ -36,6 +36,10 @@ class UtmSpec < Minitest::Test
     def utmctl(*args, timeout:)
       @events << args
     end
+
+    def check_forward_port(port)
+      @events << [:check_forward_port, port]
+    end
   end
 
   def setup
@@ -63,6 +67,21 @@ class UtmSpec < Minitest::Test
 
     @driver.destroy(@state)
     assert_equal [["stop", "owned", "--force"], ["delete", "owned"]], @driver.events.last(2)
+    assert_empty @state
+  end
+
+  def test_uses_forwarded_endpoint_and_persists_port_before_import
+    driver = FakeUtm.new(ssh_forward_port: 23221)
+    driver.create(@state)
+
+    assert_equal 23221, driver.events.first.last[:utm_ssh_forward_port]
+    assert_includes driver.events, [:check_forward_port, 23221]
+    assert_equal ["127.0.0.1", 23221], @state.values_at(:hostname, :port)
+    error = assert_raises(Kitchen::ActionFailed) do
+      FakeUtm.new(ssh_forward_port: 23222).create(@state)
+    end
+    assert_match(/Run kitchen destroy before changing/, error.message)
+    driver.destroy(@state)
     assert_empty @state
   end
 end
