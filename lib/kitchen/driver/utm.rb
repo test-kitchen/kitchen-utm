@@ -1,3 +1,4 @@
+require "fileutils"
 require "ipaddr"
 require "securerandom"
 require "shellwords"
@@ -42,6 +43,24 @@ module Kitchen
 
       INTERRUPTED_DISK_ATTACHMENT = "UTM disk attachment was interrupted. Run kitchen destroy before recreating it.".freeze
       MAX_DISK_SIZE_MIB = (2**63 - 1) / (1024 * 1024)
+
+      def with_instance_lifecycle
+        path = "#{instance.state_path}.utm.lock"
+        begin
+          FileUtils.mkdir_p(File.dirname(path))
+          lock = File.open(path, File::RDWR | File::CREAT | File::NOFOLLOW, 0o600)
+          unless lock.flock(File::LOCK_EX)
+            raise ActionFailed, "Could not acquire the UTM lifecycle lock for #{instance.name}"
+          end
+        rescue SystemCallError => e
+          raise ActionFailed, "Could not use the UTM lifecycle lock for #{instance.name}: #{e.message}"
+        end
+
+        # Keep the file so a waiting process always locks the same inode.
+        yield
+      ensure
+        lock&.close
+      end
 
       def create(state)
         validate_sizing
