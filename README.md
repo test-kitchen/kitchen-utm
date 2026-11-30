@@ -37,7 +37,7 @@ For guest-agent discovery, `driver.ip_timeout` sets the deadline for finding a r
 
 ### VM sizing
 
-Set `driver.cpus` and `driver.memory` to override the box's CPU count and RAM in MiB. Both settings accept positive integers and can be set per platform or suite. Omitted values retain the box defaults. Destroy and recreate an existing VM to apply new settings.
+Set `driver.cpus` and `driver.memory` to override the box's CPU count and RAM in MiB. Both settings accept positive integers and can be set per platform or suite. Omitted values retain the box defaults when creating a VM.
 
 ```yaml
 platforms:
@@ -70,6 +70,8 @@ Kitchen can prepare multiple instances with `kitchen create all --concurrency=2`
 The driver exposes `suspend(state)` and `resume(state)` for a Kitchen instance with a recorded UTM UUID. Suspend pauses a running guest in memory. Resume continues that guest from its paused state. Repeat requests for the same state succeed without a second UTM call. The driver keeps the instance's saved lifecycle and SSH settings so Kitchen can reconnect after resuming.
 
 `halt(state)` asks a running guest to shut down and waits for UTM to report that it stopped. Set `driver.graceful_halt_timeout` to change the default deadline of 60 seconds. Kitchen reports an error when the guest does not stop by the deadline. Resume a paused guest before halting it.
+
+`reload(state)` halts the existing VM, applies the configured CPU and memory overrides, restarts the same VM and refreshes its SSH endpoint. Omitted settings retain the stopped VM's current values. A caller persisting Kitchen state should save the updated endpoint after a successful reload.
 
 ## Release status
 

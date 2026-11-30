@@ -54,8 +54,7 @@ module Kitchen
             utmctl("start", uuid, timeout: 120)
           end
         end
-        state[:hostname] = forward_port ? "127.0.0.1" : config[:ssh_host] || wait_for_ip(uuid, discovery_timeout)
-        state[:port] = forward_port || config[:ssh_port] if forward_port || config[:ssh_port]
+        configure_endpoint(state, uuid, forward_port, discovery_timeout)
       end
 
       def destroy(state)
@@ -97,7 +96,32 @@ module Kitchen
         wait_for_halt(uuid, deadline, timeout)
       end
 
+      def reload(state)
+        validate_sizing
+        forward_port = validate_ssh_forward(state)
+        discovery_timeout = ip_discovery_timeout unless forward_port || config[:ssh_host]
+        halt(state)
+        state.delete(:hostname)
+        state.delete(:port)
+
+        uuid = with_start_lock do
+          id, status = require_managed_power_vm(state)
+          raise ActionFailed, "UTM VM #{id} is #{status}; reload requires a stopped VM" unless status == "stopped"
+
+          check_forward_port(forward_port) if forward_port
+          update_vm_sizing(id, cpus: config[:cpus], memory: config[:memory])
+          utmctl("start", id, timeout: 120)
+          id
+        end
+        configure_endpoint(state, uuid, forward_port, discovery_timeout)
+      end
+
       private
+
+      def configure_endpoint(state, uuid, forward_port, discovery_timeout)
+        state[:hostname] = forward_port ? "127.0.0.1" : config[:ssh_host] || wait_for_ip(uuid, discovery_timeout)
+        state[:port] = forward_port || config[:ssh_port] if forward_port || config[:ssh_port]
+      end
 
       def require_managed_power_vm(state)
         id = state[:utm_uuid]

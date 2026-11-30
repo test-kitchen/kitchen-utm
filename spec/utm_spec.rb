@@ -114,6 +114,17 @@ class UtmSpec < Minitest::Test
     end
   end
 
+  class ReloadProbe < HaltProbe
+    attr_accessor :fail_update
+
+    private
+
+    def command(*args, timeout: 30)
+      @events << ["configuration", *args.last(4)]
+      raise Kitchen::ActionFailed, "UTM rejected configuration" if fail_update
+    end
+  end
+
   def setup
     @driver = FakeUtm.new
     @state = {}
@@ -247,6 +258,34 @@ class UtmSpec < Minitest::Test
 
     assert_nil driver.halt(utm_uuid: uuid)
     assert_equal [["status", uuid], ["status", uuid]], driver.events
+  end
+
+  def test_reload_applies_sizing_and_keeps_existing_vm_and_state
+    uuid = "ab2900f1-9f65-4091-83ac-f86601e01773"
+    driver = ReloadProbe.new(cpus: 3, memory: 1536, ssh_forward_port: 23221)
+    driver.vms = [[uuid, "stopped", "renamed VM"]]
+    state = { utm_uuid: uuid, utm_name: "original", utm_ssh_forward_port: 23221, last_action: "verify",
+              hostname: "old", port: 22 }
+
+    driver.reload(state)
+
+    assert_equal [:check_forward_port, 23221], driver.events[0]
+    assert_equal ["configuration", uuid, "3", "1536", "/Applications/UTM.app"], driver.events[1]
+    assert_equal ["start", uuid], driver.events[2]
+    assert_equal [uuid, "verify", "127.0.0.1", 23221], state.values_at(:utm_uuid, :last_action, :hostname, :port)
+  end
+
+  def test_reload_leaves_the_vm_stopped_if_sizing_fails
+    uuid = "ab2900f1-9f65-4091-83ac-f86601e01773"
+    driver = ReloadProbe.new(cpus: 3, ssh_host: "127.0.0.1")
+    driver.vms = [[uuid, "stopped", "original"]]
+    driver.fail_update = true
+    state = { utm_uuid: uuid, hostname: "old", port: 22, last_action: "verify" }
+
+    error = assert_raises(Kitchen::ActionFailed) { driver.reload(state) }
+    assert_equal "UTM rejected configuration", error.message
+    assert_equal ["configuration"], driver.events.map(&:first)
+    assert_equal({ utm_uuid: uuid, last_action: "verify" }, state)
   end
 
   def test_uses_first_reachable_reported_ipv4_and_transport_port
