@@ -30,6 +30,7 @@ module Kitchen
       def create(state)
         validate_sizing
         forward_port = validate_ssh_forward(state)
+        discovery_timeout = ip_discovery_timeout unless forward_port || config[:ssh_host]
         vm = managed_vm(state)
         unless vm
           if state[:utm_uuid]
@@ -55,7 +56,7 @@ module Kitchen
             utmctl("start", uuid, timeout: 120)
           end
         end
-        state[:hostname] = forward_port ? "127.0.0.1" : config[:ssh_host] || wait_for_ip(uuid)
+        state[:hostname] = forward_port ? "127.0.0.1" : config[:ssh_host] || wait_for_ip(uuid, discovery_timeout)
         state[:port] = forward_port || config[:ssh_port] if forward_port || config[:ssh_port]
       end
 
@@ -184,13 +185,23 @@ module Kitchen
         end
       end
 
-      def wait_for_ip(uuid)
-        deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + Float(config[:ip_timeout])
+      def ip_discovery_timeout
+        timeout = Float(config[:ip_timeout], exception: false)
+        unless timeout&.finite? && timeout.positive?
+          raise ActionFailed, "driver.ip_timeout must be a positive, finite number of seconds"
+        end
+
+        timeout
+      end
+
+      def wait_for_ip(uuid, timeout)
+        port = config[:ssh_port] || instance.transport[:port] || 22
+        deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + timeout
         last_error = nil
         while (remaining = deadline - Process.clock_gettime(Process::CLOCK_MONOTONIC)) > 0
           begin
             addresses = utmctl("ip-address", uuid, timeout: [remaining, 5].min)
-            address = addresses.split.find { |candidate| usable_ipv4?(candidate) }
+            address = reachable_ssh_address(addresses, port, deadline)
             return address if address
           rescue ActionFailed => e
             last_error = e.message
@@ -198,10 +209,29 @@ module Kitchen
           remaining = deadline - Process.clock_gettime(Process::CLOCK_MONOTONIC)
           sleep [remaining, 2].min if remaining.positive?
         end
-        raise ActionFailed, ["UTM did not report a guest IPv4 address. Set driver.ssh_host or check the guest agent.", last_error].compact.join(" ")
+        message = "No UTM guest IPv4 address accepted a TCP connection on SSH port #{port} within #{timeout} seconds. " \
+          "Check the guest agent, network and SSH service, or configure driver.ssh_forward_port or driver.ssh_host."
+        raise ActionFailed, [message, last_error].compact.join(" ")
+      end
+
+      def reachable_ssh_address(addresses, port, deadline)
+        addresses.split.uniq.find do |candidate|
+          remaining = deadline - Process.clock_gettime(Process::CLOCK_MONOTONIC)
+          break if remaining <= 0
+
+          usable_ipv4?(candidate) && tcp_reachable?(candidate, port, [remaining, 0.5].min)
+        end
+      end
+
+      def tcp_reachable?(host, port, timeout)
+        Socket.tcp(host, port, connect_timeout: timeout) { true }
+      rescue SocketError, SystemCallError, IOError
+        false
       end
 
       def usable_ipv4?(candidate)
+        return false unless candidate.match?(/\A[0-9.]+\z/)
+
         address = IPAddr.new(candidate)
         address.ipv4? && !address.loopback? && !address.link_local? && !address.to_i.zero?
       rescue IPAddr::InvalidAddressError

@@ -35,6 +35,8 @@ For a retained manifest, set `driver.box_manifest` and replace the local path wi
 
 With a Test Kitchen version that supports live driver status, run `kitchen list --live` to see the UTM state for instances in the current project. The driver queries UTM by the recorded VM UUID, so a renamed VM still appears. An unavailable or invalid UTM inventory reports an unknown status.
 
+For guest-agent discovery, `driver.ip_timeout` sets the deadline for finding a reported IPv4 address whose SSH port accepts a TCP connection from the Mac. Set `driver.ssh_port` or the SSH transport's `port` for a non-default SSH port. Kitchen's SSH transport handles authentication and connection retries.
+
 ### VM sizing
 
 Set `driver.cpus` and `driver.memory` to override the box's CPU count and RAM in MiB. Both settings accept positive integers and can be set per platform or suite. Omitted values retain the box defaults. Destroy and recreate an existing VM to apply new settings.
