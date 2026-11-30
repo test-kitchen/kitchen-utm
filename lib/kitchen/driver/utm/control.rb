@@ -10,15 +10,21 @@ module Kitchen
         use framework "Foundation"
         use scripting additions
 
-        set rows to {}
-        tell application id "com.utmapp.UTM"
-          repeat with vm in virtual machines
-            set end of rows to {id of vm, status of vm as text, name of vm}
-          end repeat
-        end tell
-        set jsonData to current application's NSJSONSerialization's dataWithJSONObject:rows options:0 |error|:(missing value)
-        if jsonData is missing value then error "Could not encode UTM VM inventory"
-        return (current application's NSString's alloc()'s initWithData:jsonData encoding:(current application's NSUTF8StringEncoding)) as text
+        on run argv
+          set appPath to item 1 of argv
+          if appPath is "" then set appPath to POSIX path of (path to application id "com.utmapp.UTM")
+          set rows to {}
+          using terms from application id "com.utmapp.UTM"
+            tell application appPath
+              repeat with vm in virtual machines
+                set end of rows to {id of vm, status of vm as text, name of vm}
+              end repeat
+            end tell
+          end using terms from
+          set jsonData to current application's NSJSONSerialization's dataWithJSONObject:rows options:0 |error|:(missing value)
+          if jsonData is missing value then error "Could not encode UTM VM inventory"
+          return (current application's NSString's alloc()'s initWithData:jsonData encoding:(current application's NSUTF8StringEncoding)) as text
+        end run
       APPLESCRIPT
 
       private
@@ -37,7 +43,7 @@ module Kitchen
       end
 
       def registered_vms
-        rows = JSON.parse(command("/usr/bin/osascript", "-e", INVENTORY_SCRIPT))
+        rows = JSON.parse(command("/usr/bin/osascript", "-e", INVENTORY_SCRIPT, utm_app_path))
         unless rows.is_a?(Array) && rows.all? { |row| valid_inventory_row?(row) }
           raise ActionFailed, "UTM returned an invalid VM inventory"
         end
@@ -57,19 +63,31 @@ module Kitchen
         UUID.match?(uuid) && VM_STATES.include?(status)
       end
 
+      def utm_app_path
+        tool = config[:utmctl]
+        resolved = File.realpath(tool)
+        resolved[%r{\A(.+\.app)/Contents/MacOS/[^/]+\z}, 1].to_s
+      rescue Errno::ENOENT
+        tool[%r{\A(.+\.app)/Contents/MacOS/[^/]+\z}, 1].to_s
+      end
+
       def import_vm(bundle)
         script = <<~APPLESCRIPT
           on run argv
             set bundleFile to POSIX file (item 1 of argv)
+            set appPath to item 2 of argv
+            if appPath is "" then set appPath to POSIX path of (path to application id "com.utmapp.UTM")
             with timeout of 600 seconds
-              tell application id "com.utmapp.UTM"
-                set importedVM to import new virtual machine from bundleFile
-                return id of importedVM
-              end tell
+              using terms from application id "com.utmapp.UTM"
+                tell application appPath
+                  set importedVM to import new virtual machine from bundleFile
+                  return id of importedVM
+                end tell
+              end using terms from
             end timeout
           end run
         APPLESCRIPT
-        uuid = command("/usr/bin/osascript", "-e", script, bundle, timeout: 610)
+        uuid = command("/usr/bin/osascript", "-e", script, bundle, utm_app_path, timeout: 610)
         raise ActionFailed, "UTM import did not return a VM UUID" unless UUID.match?(uuid)
 
         uuid

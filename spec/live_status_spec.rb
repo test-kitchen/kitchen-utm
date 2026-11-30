@@ -1,4 +1,6 @@
 require "minitest/autorun"
+require "fileutils"
+require "tmpdir"
 require "kitchen/driver/utm"
 
 class UtmLiveStatusSpec < Minitest::Test
@@ -9,8 +11,8 @@ class UtmLiveStatusSpec < Minitest::Test
     attr_accessor :inventory
     attr_reader :queries
 
-    def initialize
-      super
+    def initialize(config = {})
+      super(config)
       @queries = []
     end
 
@@ -40,7 +42,27 @@ class UtmLiveStatusSpec < Minitest::Test
     report = @driver.status(@state)
     assert_equal [true, "started", "driver", UUID.upcase], report.values_at(:live, :state, :source, :resource_id)
     assert_instance_of Time, Time.iso8601(report.fetch(:checked_at))
-    assert_equal [["/usr/bin/osascript", "-e", Kitchen::Driver::UtmControl::INVENTORY_SCRIPT]], @driver.queries
+    assert_equal [["/usr/bin/osascript", "-e", Kitchen::Driver::UtmControl::INVENTORY_SCRIPT,
+                   "/Applications/UTM.app"]], @driver.queries
+  end
+
+  def test_targets_the_bundle_of_the_configured_utmctl_symlink
+    Dir.mktmpdir do |directory|
+      app = File.join(File.realpath(directory), "UTM Test.app")
+      tool = File.join(app, "Contents", "MacOS", "utmctl")
+      FileUtils.mkdir_p(File.dirname(tool))
+      File.write(tool, "")
+      link = File.join(directory, "utmctl")
+      File.symlink(tool, link)
+      driver = FakeUtm.new(utmctl: link)
+      driver.inventory = "[]"
+      driver.status(@state)
+      assert_equal app, driver.queries.first.last
+
+      driver.inventory = UUID
+      driver.send(:import_vm, "/tmp/staged.utm")
+      assert_equal ["/tmp/staged.utm", app], driver.queries.last.last(2)
+    end
   end
 
   def test_reports_a_stopped_vm_and_definitive_absence
