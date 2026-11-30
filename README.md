@@ -111,7 +111,7 @@ Kitchen checks the UTM drive ID and the file identity recorded at attachment. A 
 
 Set `driver.boot_iso: ./seed.iso` to attach one local ISO as read-only removable media on a QEMU VM before it boots. Relative paths start at the Kitchen project root. Keep the file available for the life of the VM. Kitchen keeps the box's existing drives and reuses a matching ISO attachment on retry.
 
-Destroy and recreate the instance to change the configured ISO. Destroy preserves the host file. The guest decides how it uses the media. For a NoCloud seed, use a guest image with cloud-init enabled and configured to read an ISO labelled `CIDATA`.
+Destroy and recreate the instance to change the configured ISO. Destroy preserves the host file. The guest decides how it uses the media. For a NoCloud seed, use a guest image with cloud-init enabled and configured to read an ISO labelled `CIDATA`. UTM 5.0.9 presents the ISO through VirtIO SCSI on QEMU arm64 `virt` machines so cloud-init can find it during boot.
 
 ### Headless QEMU guests
 

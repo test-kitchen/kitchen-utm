@@ -150,7 +150,12 @@ module Kitchen
                   set end of driveRecords to {id:(id of existingDrive)}
                 end repeat
                 set originalCount to count of driveRecords
-                set end of driveRecords to {removable:true, source:mediaFile}
+                -- UTM 5.0.9 provides VirtIO SCSI on arm64 virt machines. NoCloud can see that ISO during early boot.
+                if architecture of vmConfig is "aarch64" and machine of vmConfig starts with "virt" then
+                  set end of driveRecords to {removable:true, interface:SCSI, source:mediaFile}
+                else
+                  set end of driveRecords to {removable:true, source:mediaFile}
+                end if
                 update configuration of targetVM with {drives:driveRecords}
 
                 set vmConfig to get configuration of targetVM
