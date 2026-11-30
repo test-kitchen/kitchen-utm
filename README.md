@@ -1,0 +1,38 @@
+# kitchen-utm
+
+Run Test Kitchen instances in UTM on macOS. This first pass targets native-architecture Linux boxes using Kitchen's SSH transport. It uses UTM's AppleScript import and the `utmctl` lifecycle commands.
+
+## Requirements
+
+- UTM 5.0.9 in a logged-in macOS session with Automation access.
+- Ruby 3.1 or newer and Test Kitchen 4.2.1.
+- A trusted Vagrant box for provider `utm` with native architecture metadata, a single UTM bundle and a working SSH account. For automatic address discovery, use a QEMU guest with its guest agent running and a host-reachable network.
+
+Install a locally built gem into the Ruby environment that runs `kitchen`. From this checkout, use `bundle install`, `bundle exec rake` and `gem build kitchen-utm.gemspec`.
+
+## Local smoke test
+
+Put this in a cookbook's `kitchen.yml`, adjust the box path, and configure the supplied guest's credentials through Kitchen's SSH transport.
+
+```yaml
+driver:
+  name: utm
+  box: /path/to/linux-utm-arm64.box
+transport:
+  name: ssh
+  username: vagrant
+provisioner:
+  name: shell
+platforms:
+  - name: linux
+suites:
+  - name: default
+```
+
+Run `kitchen create`, `kitchen login` and `kitchen destroy`. Use `kitchen converge` with a provisioner configured for your project. Set `driver.ssh_host` and optionally `driver.ssh_port` for a known reachable endpoint. Set `driver.utmctl` if UTM is installed elsewhere.
+
+For a retained manifest, set `driver.box_manifest` and replace the local path with a map containing the exact box `name` and `version`. Kitchen selects and verifies the native UTM archive using its shared box cache.
+
+## Release status
+
+The first public release is pending shared remote-box support in a released version of Test Kitchen. A locally built gem is a development artifact.
