@@ -37,13 +37,14 @@ For guest-agent discovery, `driver.ip_timeout` sets the deadline for finding a r
 
 ### Package a prepared VM for local reuse
 
-Shut down a VM you prepared as a template. The export copies the guest disks and settings, including any credentials, host-specific forwards and shared paths you left in the VM. Review those before sharing the box or running multiple copies.
+Shut down a VM you prepared as a template. Keep its boot disks inside the UTM bundle. The export copies guest data and settings, including credentials, machine IDs, SSH host keys, forwards and shared paths. Review those before sharing the box or running multiple copies.
 
 Set `VM_UUID` to the stopped VM's ID from `/Applications/UTM.app/Contents/MacOS/utmctl list`. This example uses an arm64 box. Set `BOX_ARCH=amd64` for an Intel box.
 
 ```sh
 (
   set -eu
+  umask 077
   test ! -e prepared.box && test ! -L prepared.box || exit 1
   staging=$(mktemp -d "$PWD/utm-package.XXXXXXXX")
   trap 'rm -rf -- "$staging"' EXIT
@@ -64,7 +65,7 @@ APPLESCRIPT
 
   printf '{"provider":"utm","architecture":"%s"}\n' "${BOX_ARCH:-arm64}" > "$staging/metadata.json"
   COPYFILE_DISABLE=1 tar -czf "$staging/prepared.box" -C "$staging" metadata.json box.utm
-  ln "$staging/prepared.box" prepared.box
+  /bin/link "$staging/prepared.box" prepared.box
 )
 ```
 
