@@ -94,6 +94,19 @@ class BoxPreparationSpec < Minitest::Test
     end
   end
 
+  def test_bridged_saves_one_adapter_with_the_explicit_interface
+    archive = build_box(network: true, existing_forwards: { "Emulated" => "127.0.0.1" })
+    @preparation.with_prepared_bundle(archive, name: "bridge", network_mode: "bridged", bridge_interface: "en12") do
+      command = @commands.find { |args| args[2] == "Network" && args[3] == "-json" }
+      adapters = JSON.parse(command.fetch(4))
+      assert_equal 1, adapters.size
+      adapter = adapters.first
+      assert_match(/\A[0-9A-F][26AE](?::[0-9A-F]{2}){5}\z/, adapter.delete("MacAddress"))
+      assert_equal({ "Mode" => "Bridged", "Hardware" => "virtio-net-pci", "IsolateFromHost" => false,
+                     "PortForward" => [], "BridgeInterface" => "en12" }, adapter)
+    end
+  end
+
   def test_host_only_rejects_custom_qemu_arguments_before_import
     archive = build_box(network: true, qemu_arguments: true)
     error = assert_raises(Kitchen::ActionFailed) do

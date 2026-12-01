@@ -164,6 +164,18 @@ Use guest-agent SSH discovery or set `driver.ssh_host` to the guest's reachable 
 
 The default `inherit` mode keeps the box's network topology. In host-only mode, Kitchen checks the VM's adapters and extra QEMU arguments before boot. Destroy and recreate an existing instance to change modes.
 
+### Bridged networking
+
+Set `driver.network_mode: bridged` and `driver.bridge_interface` to the name of a macOS interface eligible for vmnet bridging, such as `en0` when available. Kitchen replaces the box’s adapters and forwarding rules with one bridged adapter. The guest joins the network of the selected interface.
+
+```yaml
+driver:
+  network_mode: bridged
+  bridge_interface: en0
+```
+
+Use guest-agent SSH discovery or set `driver.ssh_host` to a known reachable guest address. The bridge cannot use `driver.ssh_forward_port`. Kitchen checks that macOS can bridge the interface and that the registered VM uses it before starting. Destroy and recreate to change the interface. Extra QEMU arguments are incompatible with this mode.
+
 ### SSH over a forwarded port
 
 For a QEMU box with an Emulated VLAN network adapter, set `driver.ssh_forward_port` to forward a local TCP port on `127.0.0.1` to guest port 22. Kitchen uses that endpoint without guest-agent IP discovery. Use a distinct, available port for each concurrently running instance.
