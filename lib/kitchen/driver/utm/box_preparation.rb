@@ -15,7 +15,7 @@ module Kitchen
       end
 
       def with_prepared_bundle(source, name:, ssh_forward_port: nil, cpus: nil, memory: nil, headless: false,
-                               shared_folder_readonly: nil, network_mode: "inherit")
+                               shared_folder_readonly: nil, network_mode: "inherit", bridge_interface: nil)
         unless File.file?(source) && File.extname(source) == ".box"
           raise Kitchen::ActionFailed, "driver.box must resolve to a readable Vagrant .box archive"
         end
@@ -43,10 +43,10 @@ module Kitchen
           xml = @command.call("/usr/bin/plutil", "-convert", "xml1", "-o", "-", plist)
           configuration = REXML::Document.new(xml).elements["plist/dict"]
           prepare_headless(plist, configuration) if headless
-          if network_mode == "host-only"
-            prepare_host_only_network(plist, configuration)
-          else
+          if network_mode == "inherit"
             prepare_network(plist, configuration, ssh_forward_port)
+          else
+            prepare_single_network(plist, configuration, network_mode, bridge_interface)
           end
           prepare_shared_folder(plist, configuration, shared_folder_readonly) unless shared_folder_readonly.nil?
           yield bundle
@@ -95,21 +95,23 @@ module Kitchen
         end
       end
 
-      def prepare_host_only_network(plist, configuration)
+      def prepare_single_network(plist, configuration, mode, bridge_interface)
         adapters = plist_value(configuration, "Network")
         first_adapter = adapters.elements["dict"] if adapters&.name == "array"
         hardware = plist_value(first_adapter, "Hardware")&.text if first_adapter
         unless plist_value(configuration, "Backend")&.text == "QEMU" && hardware && !hardware.empty?
-          raise Kitchen::ActionFailed, "driver.network_mode host-only requires a QEMU box with a network adapter"
+          raise Kitchen::ActionFailed, "driver.network_mode #{mode} requires a QEMU box with a network adapter"
         end
 
         qemu = plist_value(configuration, "QEMU")
         extra_arguments = plist_value(qemu, "AdditionalArguments") if qemu
         if extra_arguments && (extra_arguments.name != "array" || extra_arguments.has_elements?)
-          raise Kitchen::ActionFailed, "driver.network_mode host-only requires a box without additional QEMU arguments"
+          raise Kitchen::ActionFailed, "driver.network_mode #{mode} requires a box without additional QEMU arguments"
         end
 
-        adapter = { Mode: "Host", Hardware: hardware, IsolateFromHost: false, MacAddress: new_mac_address, PortForward: [] }
+        adapter = { Mode: mode == "bridged" ? "Bridged" : "Host", Hardware: hardware,
+                    IsolateFromHost: false, MacAddress: new_mac_address, PortForward: [] }
+        adapter[:BridgeInterface] = bridge_interface if mode == "bridged"
         @command.call("/usr/bin/plutil", "-replace", "Network", "-json", JSON.generate([adapter]), plist)
       end
 
