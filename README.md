@@ -37,6 +37,29 @@ With a Test Kitchen version that supports live driver status, run `kitchen list 
 
 For guest-agent discovery, `driver.ip_timeout` sets the deadline for finding a reported IPv4 address whose SSH port accepts a TCP connection from the Mac. Set `driver.ssh_port` or the SSH transport's `port` for a non-default SSH port. Kitchen's SSH transport handles authentication and connection retries.
 
+### Remote box archives
+
+With a Test Kitchen version that supports direct remote box URLs, set
+`box_url` for a platform or inherit a shared `box_url_template`. Replace the
+example server with your archive host and match the template to its URL layout.
+The template uses the exact version from each platform's driver settings.
+
+```yaml
+driver:
+  name: utm
+  box_server: https://boxes.example.com
+  box_namespace: bento
+  box_url_template: "%{server}/%{namespace}/boxes/%{platform}/versions/%{version}/providers/%{provider}/%{arch}/vagrant.box"
+platforms:
+  - name: ubuntu-24.04
+    driver:
+      box_version: "202510.26.0"
+```
+
+A platform's explicit `box_url` overrides the template. Set `box_sha256` when
+you have the archive's expected SHA-256, or `box_bytes` to check the file
+size. Test Kitchen handles the download and cache, and UTM imports the archive.
+
 ### Package a prepared VM for local reuse
 
 Shut down a VM you prepared as a template. Keep its boot disks inside the UTM bundle. The export copies guest data and settings, including credentials, machine IDs, SSH host keys, forwards and shared paths. Review those before sharing the box or running multiple copies.
@@ -187,4 +210,6 @@ on the same instance to start it again and resolve its endpoint.
 
 ## Release status
 
-The first public release is pending shared remote-box support in a released version of Test Kitchen. A locally built gem is a development artifact.
+The first public release requires a published Test Kitchen with shared
+remote-box support and a gemspec that requires that version or newer. A locally
+built gem is a development artifact.
