@@ -12,6 +12,7 @@ require "net/ssh"
 require_relative "utm/control"
 require_relative "utm/box_preparation"
 require_relative "utm/disk_attachment"
+require_relative "utm/package"
 require_relative "utm/shared_folder"
 require_relative "utm/snapshots"
 
@@ -20,6 +21,7 @@ module Kitchen
     class Utm < Base
       include Box::Source
       include UtmControl
+      include UtmPackage
       include UtmSharedFolder
       include UtmSnapshots
 
