@@ -65,6 +65,11 @@ class UtmSpec < Minitest::Test
     end
   end
 
+  class InstanceLockProbe < FakeUtm
+    Instance = Struct.new(:name, :state_path)
+    attr_accessor :instance
+  end
+
   class DiskProbe < FakeUtm
     attr_accessor :fail_attachment, :attachment_identity
 
@@ -593,6 +598,49 @@ class UtmSpec < Minitest::Test
     assert_match(/driver\.disk_size_mib must be an integer/, error.message)
     assert_empty driver.events
     assert_empty @state
+  end
+
+  def test_lifecycle_lock_serializes_one_instance_and_releases_on_failure
+    Dir.mktmpdir do |root|
+      state_dir = File.join(root, "instance-state")
+      first = InstanceLockProbe.new(kitchen_root: File.join(root, "configured-root"))
+      first.instance = InstanceLockProbe::Instance.new("first", File.join(state_dir, "first.yml"))
+      second = InstanceLockProbe.new(kitchen_root: root)
+      second.instance = InstanceLockProbe::Instance.new("second", File.join(state_dir, "second.yml"))
+      path = "#{first.instance.state_path}.utm.lock"
+
+      assert_raises(Errno::EIO) do
+        first.with_instance_lifecycle do
+          File.open(path, File::RDWR) do |observer|
+            refute observer.flock(File::LOCK_EX | File::LOCK_NB)
+          end
+          assert_equal :unrelated_transition, second.with_instance_lifecycle { :unrelated_transition }
+          raise Errno::EIO, "injected lifecycle failure"
+        end
+      end
+
+      inode = File.stat(path).ino
+      assert_equal :retried, first.with_instance_lifecycle { :retried }
+      assert_equal inode, File.stat(path).ino
+    end
+  end
+
+  def test_lifecycle_lock_rejects_a_symlink_without_running_the_action
+    Dir.mktmpdir do |root|
+      driver = InstanceLockProbe.new(kitchen_root: root)
+      driver.instance = InstanceLockProbe::Instance.new("fixture", File.join(root, ".kitchen", "fixture.yml"))
+      path = "#{driver.instance.state_path}.utm.lock"
+      FileUtils.mkdir_p(File.dirname(path))
+      target = File.join(root, "unrelated")
+      File.write(target, "unchanged")
+      File.symlink(target, path)
+
+      error = assert_raises(Kitchen::ActionFailed) do
+        driver.with_instance_lifecycle { flunk "Lock failure started the action" }
+      end
+      assert_match(/UTM lifecycle lock for fixture/, error.message)
+      assert_equal "unchanged", File.read(target)
+    end
   end
 
   def test_start_holds_shared_lock_and_failure_releases_it
