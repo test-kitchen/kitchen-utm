@@ -22,7 +22,7 @@ jobs:
       pull-requests: write
     steps:
       - name: Checkout main
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
         with:
           persist-credentials: false
 
@@ -66,7 +66,7 @@ jobs:
           token: ${{ secrets.PORTER_GITHUB_TOKEN }}
 
       - name: Checkout release
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
         if: steps.release.outputs.release_created == 'true'
         with:
           ref: ${{ steps.release.outputs.tag_name }}
