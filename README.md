@@ -64,17 +64,20 @@ size. Test Kitchen handles the download and cache, and UTM imports the archive.
 
 Shut down a VM you prepared as a template. Keep its boot disks inside the UTM bundle. UTM export copies guest data and settings, including credentials, machine IDs and SSH host keys. Review those before sharing the box or running multiple copies.
 
-With a Test Kitchen build that includes shared box publication, run
-`kitchen package INSTANCE` for a stopped, Kitchen-managed QEMU VM. The driver
-reads the guest architecture from UTM and writes `INSTANCE.box` in the Kitchen
-project with private permissions. An existing output is preserved. The staged
-copy drops fixed network port forwards, so each import can choose its own
-SSH endpoint. Packaging rejects host paths, mounted external media, bridged
-adapters, TCP serial ports, custom QEMU arguments and dependent QCOW disks.
+For a stopped, Kitchen-managed QEMU VM, run `kitchen snapshot export INSTANCE`
+on Test Kitchen builds that expose the snapshot command. On builds that expose
+shared box publication as `package`, run `kitchen package INSTANCE`.
 
-For older Test Kitchen versions or a VM managed directly in UTM, use the manual
-recipe below. Review the resulting bundle for machine-specific settings,
-including port forwards and paths.
+The driver reads the guest architecture from UTM and writes `INSTANCE.box` in
+the Kitchen project with private permissions. An existing output is preserved.
+The staged copy drops fixed network port forwards, so each import can choose
+its own SSH endpoint. Packaging rejects host paths, mounted external media,
+bridged adapters, TCP serial ports, custom QEMU arguments and dependent QCOW
+disks.
+
+For Test Kitchen builds without shared box publication, or for a VM managed
+directly in UTM, use the manual recipe below. Review the resulting bundle for
+machine-specific settings, including port forwards and paths.
 
 Set `VM_UUID` to the stopped VM's ID from `/Applications/UTM.app/Contents/MacOS/utmctl list`. This example uses an arm64 box. Set `BOX_ARCH=amd64` for an Intel box.
 
