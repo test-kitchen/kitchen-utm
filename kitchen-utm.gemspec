@@ -9,6 +9,8 @@ Gem::Specification.new do |spec|
   spec.license = "Apache-2.0"
   spec.required_ruby_version = ">= 3.1"
   spec.files = Dir["lib/**/*.rb", "README.md", "LICENSE", "NOTICE", "GLOSSARY.md", "docs/adr/*.md"]
+  spec.add_dependency "fiddle", "~> 1.1"
   spec.add_dependency "test-kitchen", "~> 4.2"
   spec.add_dependency "mixlib-shellout", "~> 3.0"
+  spec.add_dependency "rexml", "~> 3.4"
 end

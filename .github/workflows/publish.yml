@@ -1,0 +1,86 @@
+---
+name: release-please
+
+"on":
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: gem-release
+
+jobs:
+  release-please:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      packages: write
+      pull-requests: write
+    steps:
+      - name: Checkout main
+        uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+
+      - name: Set up Ruby
+        uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: '3.4'
+
+      - name: Check for published Test Kitchen remote-box support
+        id: core
+        run: |
+          ruby <<'RUBY'
+          spec = Gem::Specification.load("kitchen-utm.gemspec")
+          dependency = spec.runtime_dependencies.find do |entry|
+            entry.name == "test-kitchen"
+          end
+          system("gem", "install", dependency.name, "--version",
+            dependency.requirement.to_s, "--no-document", exception: true)
+          gem "test-kitchen", dependency.requirement
+          require "kitchen"
+          require "kitchen/box/catalog"
+          # 4.3.0 is the first planned release with the URL catalogue API.
+          remote_box_version = Gem::Version.new("4.3.0")
+          requirements = dependency.requirement.requirements
+          requires_remote_box_version = requirements.any? do |operator, version|
+            %w{>= > = ~>}.include?(operator) && version >= remote_box_version
+          end
+          if !Kitchen::Box::Catalog.method_defined?(:copy_archive)
+            puts "::notice::Waiting for Test Kitchen remote-box support."
+          elsif !requires_remote_box_version
+            puts "::notice::Raise the gemspec minimum for remote-box support."
+          else
+            File.write(ENV.fetch("GITHUB_OUTPUT"), "ready=true\n", mode: "a")
+          end
+          RUBY
+
+      - uses: googleapis/release-please-action@v5
+        id: release
+        if: steps.core.outputs.ready == 'true'
+        with:
+          token: ${{ secrets.PORTER_GITHUB_TOKEN }}
+
+      - name: Checkout release
+        uses: actions/checkout@v5
+        if: steps.release.outputs.release_created == 'true'
+        with:
+          ref: ${{ steps.release.outputs.tag_name }}
+          persist-credentials: false
+
+      - name: Build and publish to GitHub Packages
+        uses: actionshub/publish-gem-to-github@main
+        if: steps.release.outputs.release_created == 'true'
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
+          owner: ${{ github.repository_owner }}
+
+      - name: Build and publish to RubyGems
+        uses: actionshub/publish-gem-to-rubygems@main
+        if: steps.release.outputs.release_created == 'true'
+        with:
+          token: ${{ secrets.RUBYGEMS_API_KEY }}
