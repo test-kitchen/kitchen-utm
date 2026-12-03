@@ -1,12 +1,12 @@
 # kitchen-utm
 
-Run Test Kitchen instances in UTM on macOS. This first pass targets native-architecture Linux boxes using Kitchen's SSH transport. It uses UTM's AppleScript import and the `utmctl` lifecycle commands.
+Run Test Kitchen instances in UTM on macOS. Use native-architecture Linux boxes with Kitchen's SSH transport or a prepared Windows ARM64 QEMU box with an explicit endpoint. It uses UTM's AppleScript import and the `utmctl` lifecycle commands.
 
 ## Requirements
 
 - UTM 5.0.9 in a logged-in macOS session with Automation access.
 - Ruby 3.1 or newer and Test Kitchen 4.2.1.
-- A trusted Vagrant box for provider `utm` with native architecture metadata, a single UTM bundle and a working SSH account. For automatic address discovery, use a QEMU guest with its guest agent running and a host-reachable network.
+- A trusted Vagrant box for provider `utm` with native architecture metadata, a single UTM bundle and a working guest transport account. For automatic address discovery, use a QEMU guest with its guest agent running and a host-reachable network.
 
 Install a locally built gem into the Ruby environment that runs `kitchen`. From this checkout, use `bundle install`, `bundle exec rake` and `gem build kitchen-utm.gemspec`.
 
@@ -193,6 +193,47 @@ suites:
 Configure authentication in the SSH transport. Leave `driver.ssh_host` and `driver.ssh_port` unset for forwarded instances. Destroy and recreate an existing instance to change its port.
 
 Kitchen can prepare multiple instances with `kitchen create all --concurrency=2`. The driver sends one start request at a time to the shared UTM process for the current macOS user. Box preparation and guest readiness checks can overlap, and both guests can run together after startup.
+
+### Windows ARM64 with WinRM
+
+Use a prepared Windows ARM64 QEMU box with a working network adapter and an
+enabled WinRM listener. UTM's Windows Guest Tools include the NetKVM driver for
+the VirtIO network adapter. See the [UTM guest tools instructions](https://docs.getutm.app/guest-support/windows/).
+
+For an Emulated VLAN, configure the box to forward a dedicated loopback TCP port
+to guest port 5985. The example uses host port 25985. Set `driver.ssh_host` and
+`driver.ssh_port` to that endpoint. Despite their names, these two settings
+provide the host and port to Kitchen's selected transport. The
+`driver.ssh_forward_port` shorthand always forwards to guest port 22.
+
+```yaml
+driver:
+  name: utm
+  box: /path/to/windows-utm-arm64.box
+  headless: true
+  ssh_host: 127.0.0.1
+  ssh_port: 25985
+transport:
+  name: winrm
+  username: <%= ENV.fetch("KITCHEN_WINRM_USER").to_json %>
+  password: <%= ENV.fetch("KITCHEN_WINRM_PASSWORD").to_json %>
+provisioner:
+  name: dummy
+platforms:
+  - name: windows-arm64
+    os_type: windows
+suites:
+  - name: default
+```
+
+Use `kitchen create`, then run
+`kitchen exec default-windows-arm64 -c 'Write-Output "ready"'` to check PowerShell
+through WinRM. Run `kitchen destroy` when finished.
+
+For Windows OpenSSH, use the SSH transport with an endpoint that reaches guest
+port 22. For RDP, give the box a separate loopback forward to guest port 3389.
+Set the WinRM transport's `rdp_port` to that host port. On macOS,
+`kitchen login` hands an RDP file to the app associated with that file type.
 
 ### Concurrent lifecycle commands
 
