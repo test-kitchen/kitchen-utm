@@ -10,8 +10,19 @@ concurrency:
 permissions:
   contents: read
 jobs:
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: '4.0'
+      - name: Check Ruby syntax
+        run: git ls-files -z -- '*.rb' '*.gemspec' Gemfile Rakefile | xargs -0 -n 1 ruby -c
+
   test:
     strategy:
+      fail-fast: false
       matrix:
         os: [ubuntu-latest, macos-latest]
         ruby: ['4.0']
@@ -24,3 +35,12 @@ jobs:
           bundler-cache: true
       - run: bundle exec rake
       - run: gem build kitchen-utm.gemspec
+
+  final:
+    if: ${{ always() }}
+    needs: [lint, test]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: test-kitchen/.github/.github/actions/require-ci@7a19782267ed87210a2d74995c4da64ddd517204
+        with:
+          jobs: ${{ toJSON(needs) }}
