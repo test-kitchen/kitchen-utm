@@ -22,12 +22,13 @@ class UtmPackageSpec < Minitest::Test
   end
 
   class Driver < Kitchen::Driver::Utm
-    attr_reader :calls
+    attr_reader :calls, :messages
     attr_accessor :architectures, :configuration, :drive, :include_config
 
     def initialize(root)
       super(kitchen_root: root)
       @calls = []
+      @messages = []
       @architectures = %w[aarch64 aarch64 aarch64]
       @include_config = true
       @configuration = "<plist><dict/></plist>"
@@ -77,7 +78,9 @@ class UtmPackageSpec < Minitest::Test
       architectures.shift
     end
 
-    def info(*); end
+    def info(message)
+      @messages << message
+    end
   end
 
   def test_packages_the_saved_vm_and_checks_it_again_before_publication
@@ -88,6 +91,7 @@ class UtmPackageSpec < Minitest::Test
 
       assert_equal File.join(root, "template-linux.box"), output
       assert File.file?(output)
+      assert_includes driver.messages, "Operator-installed SSH keys are preserved in this box."
       assert_equal({ utm_uuid: "source-uuid" }, state)
       assert_equal [
         ["source-uuid", :check, "/path/to/UTM.app"],

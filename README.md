@@ -62,7 +62,12 @@ size. Test Kitchen handles the download and cache, and UTM imports the archive.
 
 ### Package a prepared VM for local reuse
 
-Shut down a VM you prepared as a template. Keep its boot disks inside the UTM bundle. UTM export copies guest data and settings, including credentials, machine IDs and SSH host keys. Review those before sharing the box or running multiple copies.
+Shut down a VM you prepared as a template. Keep its boot disks inside the UTM
+bundle. The driver uses the SSH keys already in the guest and the credentials
+you configure for the transport. The export reports that operator-installed
+SSH keys are preserved in the box. Review guest
+credentials, machine IDs and SSH host keys before sharing or reusing the
+image.
 
 For a stopped, Kitchen-managed QEMU VM, run `kitchen snapshot export INSTANCE`
 on Test Kitchen builds that expose the snapshot command. On builds that expose
