@@ -52,6 +52,7 @@ module Kitchen
             bundle = File.join(directory, "box.utm")
             verify_package_source(uuid, architecture, bundle)
             UtmPackageBundle.new(bundle, method(:command)).prepare
+            info("Operator-installed SSH keys are preserved in this box.")
 
             ["box.utm"]
           end
