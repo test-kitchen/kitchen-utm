@@ -37,7 +37,11 @@ module Kitchen
           raise ActionFailed, "Remove custom QEMU arguments before packaging"
         end
 
-        devices(configuration, "Drive").each { |drive| verify_drive(drive) }
+        drives = devices(configuration, "Drive")
+        if drives.all? { |drive| removable?(drive) }
+          raise ActionFailed, "UTM packaging requires at least one fixed drive"
+        end
+        drives.each { |drive| verify_drive(drive) }
         if devices(configuration, "Serial").any? { |serial| value(serial, "TCPPort") || value(serial, "Mode")&.text.to_s.match?(/\Atcp/i) }
           raise ActionFailed, "Remove UTM TCP serial ports before packaging"
         end
@@ -63,12 +67,25 @@ module Kitchen
         dictionary&.elements&.to_a("key")&.find { |element| element.text == key }&.next_element
       end
 
+      def removable?(drive)
+        flag = value(drive, "Removable")
+        return flag.name == "true" if flag
+
+        # UTM 5 exports empty optical slots without a Removable flag.
+        value(drive, "ImageType")&.text == "CD"
+      end
+
       def verify_drive(drive)
-        name = value(drive, "ImageName")&.text
-        return unless name
+        image = value(drive, "ImageName")
+        return if removable?(drive) && image&.text.to_s.empty?
+
+        name = image&.text
+        unless image&.name == "string" && !name.to_s.strip.empty?
+          raise ActionFailed, "Missing UTM drive image"
+        end
 
         path = File.join(@bundle, "Data", name)
-        unless name == File.basename(name) && !%w[. ..].include?(name) && File.file?(path)
+        unless name == File.basename(name) && !%w[. ..].include?(name) && File.file?(path) && File.size?(path)
           raise ActionFailed, "UTM package drive images must be stored inside the bundle"
         end
 
