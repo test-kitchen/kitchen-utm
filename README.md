@@ -63,7 +63,9 @@ size. Test Kitchen handles the download and cache, and UTM imports the archive.
 ### Package a prepared VM for local reuse
 
 Shut down a VM you prepared as a template. Keep its boot disks inside the UTM
-bundle. The driver uses the SSH keys already in the guest and the credentials
+bundle. Packaging requires at least one fixed drive and a non-empty image
+inside the bundle for every fixed drive. Empty removable slots are allowed.
+The driver uses the SSH keys already in the guest and the credentials
 you configure for the transport. The export reports that operator-installed
 SSH keys are preserved in the box. Review guest
 credentials, machine IDs and SSH host keys before sharing or reusing the

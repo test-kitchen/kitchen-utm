@@ -12,6 +12,7 @@ require "net/ssh"
 require_relative "utm/control"
 require_relative "utm/box_preparation"
 require_relative "utm/disk_attachment"
+require_relative "utm/export_source"
 require_relative "utm/package"
 require_relative "utm/shared_folder"
 require_relative "utm/snapshots"
@@ -21,7 +22,6 @@ module Kitchen
     class Utm < Base
       include Box::Source
       include UtmControl
-      include UtmPackage
       include UtmSharedFolder
       include UtmSnapshots
 
@@ -63,6 +63,13 @@ module Kitchen
         yield
       ensure
         lock&.close
+      end
+
+      def package(state)
+        package = UtmPackage.new(package_helper, method(:command), method(:info))
+        uuid, = require_managed_power_vm(state)
+        source = UtmExportSource.new(uuid, utm_app_path, method(:command))
+        package.publish(source, File.join(config[:kitchen_root], "#{instance.name}.box"))
       end
 
       def create(state)
@@ -296,6 +303,10 @@ module Kitchen
       end
 
       private
+
+      def package_helper
+        UtmPackage.publisher
+      end
 
       def status_report(live, state, message, uuid = nil)
         { live: live, state: state, source: "driver", resource_id: uuid,
