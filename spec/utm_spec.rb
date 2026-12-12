@@ -80,8 +80,14 @@ class UtmSpec < Minitest::Test
       Struct.new(:read).new(latest.last)
     end
 
+    def disk_images
+      self
+    end
+
+    public
+
     def attach_blank_disk(uuid, size)
-      @events << [:attach_blank_disk, uuid, size, disk_attachment(uuid).read]
+      @events << [:attach_blank_disk, uuid, size, Kitchen::Driver::UtmDiskAttachment.new(config[:kitchen_root], uuid).read]
       raise Kitchen::ActionFailed, "simulated attachment failure" if fail_attachment
 
       "test-drive"
