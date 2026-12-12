@@ -12,6 +12,7 @@ require_relative "utm/managed_vm"
 require_relative "utm/settings"
 require_relative "utm/export_source"
 require_relative "utm/package"
+require_relative "utm/publish"
 require_relative "utm/shared_folder"
 require_relative "utm/snapshots"
 
@@ -20,6 +21,7 @@ module Kitchen
     class Utm < Base
       include Box::Source
       include UtmControl
+      include UtmPublish
       include UtmSharedFolder
       include UtmSnapshots
 
@@ -27,6 +29,10 @@ module Kitchen
       default_config :box
       default_config :box_manifest
       default_config :box_cache
+      default_config :publish_url
+      default_config :publish_box
+      default_config :publish_version
+      default_config :publish_sealed, false
       default_config :ssh_host
       default_config :ssh_port
       default_config :ssh_forward_port
@@ -74,6 +80,7 @@ module Kitchen
       end
 
       def destroy(state)
+        UtmPublication.discard(state_file, state) if state[:utm_publications]
         if state[:utm_disk_size_mib] || state[:utm_blank_disk_id] || config[:disk_size_mib]
           with_start_lock do
             attachment_uuid = machine.destroy(state) || state[:utm_uuid]

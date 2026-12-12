@@ -60,6 +60,81 @@ A platform's explicit `box_url` overrides the template. Set `box_sha256` when
 you have the archive's expected SHA-256, or `box_bytes` to check the file
 size. Test Kitchen handles the download and cache, and UTM imports the archive.
 
+### Publish a sealed Linux image to Cinc Boxes
+
+Use a Test Kitchen 5 build with the shared Cinc Boxes client, publication
+locking and verification checkpoints. Upload supports stopped ARM64 QEMU
+guests. The tested guest is Ubuntu 24.04 with cloud-init and SSH.
+
+**UTM preserves the guest disks and operator-installed keys.** Your project
+must seal the guest. The driver cannot check the contents of guest filesystems.
+Use a disposable builder, keep credentials and provisioning tools off the
+persistent disk and check that a new import can initialise its own access.
+
+Add the destination to your existing driver configuration. The HTTPS origin,
+namespace/box and exact numeric version are required. Supply a namespace
+publishing token through `KITCHEN_CINC_BOXES_TOKEN` on the Mac. Keep it out
+of YAML, guest environments, seed media and the image.
+
+```yaml
+driver:
+  name: utm
+  box: /path/to/source.box
+  publish_url: https://boxes.example.com
+  publish_box: example/ubuntu
+  publish_version: "1.2.3"
+  publish_sealed: <%= ENV["UTM_SEALED"] == "yes" %>
+```
+
+1. Run `kitchen verify INSTANCE` with a verifier that checks the provisioned
+   guest. A failed or incomplete verification prevents publication.
+2. Seal that same VM. Remove the build account, authorised keys, secrets and
+   temporary provisioning data. On the Ubuntu fixture we removed SSH host
+   keys, the random seed and generated network configuration, ran
+   `cloud-init clean --logs --machine-id --seed`, checked the result and
+   shut down. Wait for UTM to report `stopped` and detach all external media,
+   including the build and NoCloud ISOs. Keep the VM stopped.
+3. Run `UTM_SEALED=yes kitchen publish INSTANCE`. Setting `publish_sealed` to
+   the boolean `true` acknowledges that you have prepared the image for
+   distribution. The driver uses the saved UUID, checks the architecture
+   with UTM, and applies the local export checks below. It leaves the source
+   stopped and any project-level `INSTANCE.box` untouched.
+4. Kitchen reports the release after it resolves the exact `utm/arm64`
+   variant and checks the downloaded size and SHA-256. Run
+   `kitchen destroy INSTANCE` when you have finished with the source.
+
+For `kitchen build INSTANCE`, automate step 2 in a project-owned local
+`post_verify` hook that fails on any sealing, shutdown or detachment error.
+Only enable the acknowledgement for builds that run that hook. Kitchen
+cleans up prior instances before building and destroys the new source after
+successful publication. The driver never stops a running guest for upload.
+
+If upload or read-back fails, retry **publish** with the same settings and
+verification. Kitchen keeps a mode 0600 archive in a private directory next
+to the instance state under `.kitchen`. It checks the VM, session, verification,
+destination, file identity, size and SHA-256 before reusing the bytes. An
+active release can only be reconciled against that pending publication.
+Choose a new version after re-verifying. Destroy discards matching pending
+archives. If the driver reports a modified or unrecorded file, inspect and
+move it aside manually before cleanup.
+
+To consume the release from a new project on Apple Silicon, configure a
+fresh seed ISO, transport credentials and a separate box cache. For example,
+
+```yaml
+driver:
+  name: utm
+  box_registry: https://boxes.example.com
+  box_cache: /path/to/new-cache
+  box:
+    name: example/ubuntu
+    version: "1.2.3"
+  boot_iso: /path/to/new-cidata.iso
+```
+
+Run `kitchen create INSTANCE` and confirm that the new guest accepts its own
+key, rejects the build key and has fresh machine and host identities.
+
 ### Package a prepared VM for local reuse
 
 Shut down a VM you prepared as a template. Keep its boot disks inside the UTM
