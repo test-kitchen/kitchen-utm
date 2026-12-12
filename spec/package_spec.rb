@@ -3,6 +3,9 @@ require "tmpdir"
 require "kitchen/driver/utm"
 
 class UtmPackageSpec < Minitest::Test
+  FIXED = "<dict><key>ImageName</key><string>system.qcow2</string></dict>"
+  EMPTY_CD = "<dict><key>ImageType</key><string>CD</string></dict>"
+
   class Publisher
     def initialize(output, provider:, architecture:)
       @output = output
@@ -31,7 +34,8 @@ class UtmPackageSpec < Minitest::Test
       @messages = []
       @architectures = %w[aarch64 aarch64 aarch64]
       @include_config = true
-      @configuration = "<plist><dict/></plist>"
+      @drive = "raw disk"
+      @configuration = "<plist><dict><key>Drive</key><array>#{FIXED}</array></dict></plist>"
     end
 
     def instance
@@ -112,6 +116,62 @@ class UtmPackageSpec < Minitest::Test
     end
   end
 
+  def test_accepts_empty_removable_slots_alongside_a_fixed_drive
+    Dir.mktmpdir do |root|
+      driver = Driver.new(root)
+      driver.configuration = <<~XML
+        <plist><dict><key>Drive</key><array>
+          #{FIXED}#{EMPTY_CD}
+          <dict><key>Removable</key><true/></dict>
+        </array></dict></plist>
+      XML
+
+      assert File.file?(driver.package(utm_uuid: "source-uuid"))
+    end
+  end
+
+  def test_requires_at_least_one_fixed_drive
+    ["", "<key>Drive</key><array/>", "<key>Drive</key><array>#{EMPTY_CD}</array>"].each do |drives|
+      Dir.mktmpdir do |root|
+        driver = Driver.new(root)
+        driver.configuration = "<plist><dict>#{drives}</dict></plist>"
+
+        error = assert_raises(Kitchen::ActionFailed) { driver.package(utm_uuid: "source-uuid") }
+        assert_match(/fixed drive/, error.message)
+        assert_empty Dir.children(root)
+      end
+    end
+  end
+
+  def test_rejects_missing_or_empty_drive_files
+    [nil, ""].each do |contents|
+      Dir.mktmpdir do |root|
+        driver = Driver.new(root)
+        driver.drive = contents
+
+        assert_raises(Kitchen::ActionFailed) { driver.package(utm_uuid: "source-uuid") }
+        assert_empty Dir.children(root)
+      end
+    end
+  end
+
+  def test_requires_an_image_on_every_fixed_drive
+    Dir.mktmpdir do |root|
+      driver = Driver.new(root)
+      driver.configuration = <<~XML
+        <plist><dict><key>Drive</key><array>
+          #{FIXED}
+          <dict><key>Removable</key><false/></dict>
+        </array></dict></plist>
+      XML
+
+      error = assert_raises(Kitchen::ActionFailed) { driver.package(utm_uuid: "source-uuid") }
+      assert_match(/drive image/, error.message)
+      assert_equal %i[check export], driver.calls.map { |call| call[1] }
+      assert_empty Dir.children(root)
+    end
+  end
+
   def test_refuses_to_archive_an_incomplete_export
     Dir.mktmpdir do |root|
       driver = Driver.new(root)
@@ -127,7 +187,7 @@ class UtmPackageSpec < Minitest::Test
     Dir.mktmpdir do |root|
       driver = Driver.new(root)
       driver.configuration = <<~XML
-        <plist><dict><key>Network</key><array>
+        <plist><dict><key>Drive</key><array>#{FIXED}</array><key>Network</key><array>
           <dict><key>Mode</key><string>Emulated</string><key>PortForward</key><array>
             <dict><key>HostPort</key><integer>2222</integer></dict>
           </array></dict>
