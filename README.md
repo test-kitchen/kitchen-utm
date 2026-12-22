@@ -283,3 +283,22 @@ on the same instance to start it again and resolve its endpoint.
 The first public release requires a published Test Kitchen with shared
 remote-box support and a gemspec that requires that version or newer. A locally
 built gem is a development artifact.
+
+### Publishing the gem
+
+Before the first release, restrict the GitHub environment `rubygems` to the
+`main` branch. Register a [pending trusted publisher](https://rubygems.org/profile/oidc/pending_trusted_publishers)
+on the RubyGems account that should own the gem. Use gem name `kitchen-utm`,
+owner `test-kitchen`, repository `kitchen-utm`, workflow `publish.yml` and
+environment `rubygems`. Leave reusable workflow fields blank.
+
+After Release Please creates a release, the workflow builds the gem once from
+the release commit. Both publishing jobs verify its SHA-256 checksum.
+RubyGems uses short-lived OIDC credentials and GitHub Packages uses the
+workflow token. No RubyGems API key is needed.
+
+Check both registries against the checksum in the build log. If one upload
+fails, check whether that version already exists before rerunning only the
+failed job in the original run. A new workflow run will skip publishing unless
+Release Please creates another release. After the first push, confirm gem
+ownership on RubyGems and test installation in a fresh Ruby environment.
