@@ -5,7 +5,7 @@ Run Test Kitchen instances in UTM on macOS. Use native-architecture Linux boxes 
 ## Requirements
 
 - UTM 5.0.9 in a logged-in macOS session with Automation access.
-- Ruby 3.1 or newer and Test Kitchen 4.2.1.
+- Ruby 3.1 or newer and Test Kitchen 4.3.0 or newer (below 6.0).
 - A trusted Vagrant box for provider `utm` with native architecture metadata, a single UTM bundle and a working guest transport account. For automatic address discovery, use a QEMU guest with its guest agent running and a host-reachable network.
 
 Install a locally built gem into the Ruby environment that runs `kitchen`. From this checkout, use `bundle install`, `bundle exec rake` and `gem build kitchen-utm.gemspec`.
@@ -39,8 +39,7 @@ For guest-agent discovery, `driver.ip_timeout` sets the deadline for finding a r
 
 ### Remote box archives
 
-With a Test Kitchen version that supports direct remote box URLs, set
-`box_url` for a platform or inherit a shared `box_url_template`. Replace the
+Set `box_url` for a platform or inherit a shared `box_url_template`. Replace the
 example server with your archive host and match the template to its URL layout.
 The template uses the exact version from each platform's driver settings.
 
@@ -59,6 +58,11 @@ platforms:
 A platform's explicit `box_url` overrides the template. Set `box_sha256` when
 you have the archive's expected SHA-256, or `box_bytes` to check the file
 size. Test Kitchen handles the download and cache, and UTM imports the archive.
+
+If the primary archive is unavailable, retry manually. Run `kitchen destroy INSTANCE`
+to clear the failed create's state, set the platform's `box_url` to a trusted
+mirror for the same version, UTM provider and architecture, and set `box_sha256`
+to the expected digest. Run `kitchen create INSTANCE` again.
 
 ### Package a prepared VM for local reuse
 
