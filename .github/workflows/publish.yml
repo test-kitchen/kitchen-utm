@@ -114,6 +114,8 @@ jobs:
         with:
           ruby-version: '4.0'
       - uses: rubygems/configure-rubygems-credentials@c6ca7f4bac0e29c9bde8eeae0a0a986b27efa05f  # v2.2.0
+        with:
+          owner: ${{ vars.RUBYGEMS_OWNER_ID }}
       - run: gem push --host https://rubygems.org kitchen-utm.gem
 
   publish-github:

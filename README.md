@@ -292,6 +292,11 @@ on the RubyGems account that should own the gem. Use gem name `kitchen-utm`,
 owner `test-kitchen`, repository `kitchen-utm`, workflow `publish.yml` and
 environment `rubygems`. Leave reusable workflow fields blank.
 
+Set the GitHub environment variable `RUBYGEMS_OWNER_ID` in `rubygems` to the
+numeric account ID shown on the pending publisher page. The first push must
+name that account. Check the expiry before releasing and register again if
+the pending publisher has expired.
+
 After Release Please creates a release, the workflow builds the gem once from
 the release commit. Both publishing jobs verify its SHA-256 checksum.
 RubyGems uses short-lived OIDC credentials and GitHub Packages uses the
