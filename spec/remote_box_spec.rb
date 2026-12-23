@@ -26,10 +26,6 @@ class RemoteBoxSpec < Minitest::Test
   end
 
   def test_imports_a_remote_box_using_shared_core_config
-    unless Kitchen::Box::Source.private_method_defined?(:validate_remote_box_source)
-      skip "Remote box URL templates require a compatible Test Kitchen core"
-    end
-
     archive = "fixture UTM archive"
     digest = Digest::SHA256.hexdigest(archive)
     Dir.mktmpdir do |directory|
@@ -59,9 +55,41 @@ class RemoteBoxSpec < Minitest::Test
     end
   end
 
+  def test_operator_can_retry_a_missing_box_with_a_verified_mirror
+    archive = "mirror UTM archive"
+    digest = Digest::SHA256.hexdigest(archive)
+    architecture = Kitchen::Box::Catalog.host_architecture
+    path = "/bento/boxes/ubuntu-24.04/versions/1.0/providers/utm/#{architecture}/vagrant.box"
+    Dir.mktmpdir do |directory|
+      TCPServer.open("127.0.0.1", 0) do |listener|
+        port = listener.addr[1]
+        state = {}
+        primary = configured_driver(directory, port)
+        worker = Thread.new { serve_archive(listener, "", "404 Not Found") }
+        assert_raises(Kitchen::ActionFailed) { primary.create(state) }
+        assert_equal "GET #{path} HTTP/1.1", worker.value
+        assert_nil primary.imported_box
+        primary.destroy(state)
+        assert_empty state
+
+        mirror = configured_driver(directory, port, url: "http://127.0.0.1:#{port}/mirror#{path}", digest: digest)
+        worker = Thread.new { serve_archive(listener, archive) }
+        mirror.create(state)
+        assert_equal "GET /mirror#{path} HTTP/1.1", worker.value
+        assert_equal archive, mirror.imported_box
+        assert_equal digest, state.dig(:box_cache_lease, :digest)
+        mirror.destroy(state)
+        assert_empty state
+      ensure
+        worker&.kill
+        worker&.join
+      end
+    end
+  end
+
   private
 
-  def configured_driver(directory, port)
+  def configured_driver(directory, port, url: nil, digest: nil)
     path = File.join(directory, "kitchen.yml")
     File.write(path, <<~YAML)
       driver:
@@ -75,6 +103,8 @@ class RemoteBoxSpec < Minitest::Test
         - name: ubuntu-24.04
           driver:
             box_version: "1.0"
+            #{%Q(box_url: "#{url}") if url}
+            #{%Q(box_sha256: "#{digest}") if digest}
       suites:
         - name: default
     YAML
@@ -83,11 +113,11 @@ class RemoteBoxSpec < Minitest::Test
     driver.extend(FakeHypervisor)
   end
 
-  def serve_archive(listener, archive)
+  def serve_archive(listener, archive, status = "200 OK")
     socket = listener.accept
     request = socket.gets.strip
     socket.each_line { |line| break if line == "\r\n" }
-    socket.write("HTTP/1.1 200 OK\r\nContent-Length: #{archive.bytesize}\r\nConnection: close\r\n\r\n#{archive}")
+    socket.write("HTTP/1.1 #{status}\r\nContent-Length: #{archive.bytesize}\r\nConnection: close\r\n\r\n#{archive}")
     request
   ensure
     socket&.close
