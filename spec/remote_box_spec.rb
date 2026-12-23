@@ -67,6 +67,7 @@ class RemoteBoxSpec < Minitest::Test
         primary = configured_driver(directory, port)
         worker = Thread.new { serve_archive(listener, "", "404 Not Found") }
         assert_raises(Kitchen::ActionFailed) { primary.create(state) }
+        assert worker.join(5), "Expected a request to the primary archive"
         assert_equal "GET #{path} HTTP/1.1", worker.value
         assert_nil primary.imported_box
         primary.destroy(state)
