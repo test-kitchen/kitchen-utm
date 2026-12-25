@@ -16,7 +16,7 @@ jobs:
       - uses: actions/checkout@v5
       - uses: ruby/setup-ruby@v1
         with:
-          ruby-version: '4.0'
+          ruby-version: '4.1'
       - name: Check Ruby syntax
         run: git ls-files -z -- '*.rb' '*.gemspec' Gemfile Rakefile | xargs -0 -n 1 ruby -c
 
