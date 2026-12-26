@@ -29,7 +29,7 @@ jobs:
           persist-credentials: false
 
       - name: Set up Ruby
-        uses: ruby/setup-ruby@d04e0ade5751d863a3a446549819cebffb0a6973  # v1.349.0
+        uses: ruby/setup-ruby@c04864c8440636611d91260c6d4f607989d5d39e  # v1.351.0
         with:
           ruby-version: '4.0'
 
@@ -78,7 +78,7 @@ jobs:
         with:
           ref: ${{ needs.release-please.outputs.sha }}
           persist-credentials: false
-      - uses: ruby/setup-ruby@d04e0ade5751d863a3a446549819cebffb0a6973  # v1.349.0
+      - uses: ruby/setup-ruby@c04864c8440636611d91260c6d4f607989d5d39e  # v1.351.0
         with:
           ruby-version: '4.0'
       - name: Build release gem
@@ -110,7 +110,7 @@ jobs:
         env:
           SHA256: ${{ needs.build.outputs.sha256 }}
         run: echo "$SHA256  kitchen-utm.gem" | sha256sum -c -
-      - uses: ruby/setup-ruby@d04e0ade5751d863a3a446549819cebffb0a6973  # v1.349.0
+      - uses: ruby/setup-ruby@c04864c8440636611d91260c6d4f607989d5d39e  # v1.351.0
         with:
           ruby-version: '4.0'
       - uses: rubygems/configure-rubygems-credentials@c6ca7f4bac0e29c9bde8eeae0a0a986b27efa05f  # v2.2.0
@@ -132,7 +132,7 @@ jobs:
         env:
           SHA256: ${{ needs.build.outputs.sha256 }}
         run: echo "$SHA256  kitchen-utm.gem" | sha256sum -c -
-      - uses: ruby/setup-ruby@d04e0ade5751d863a3a446549819cebffb0a6973  # v1.349.0
+      - uses: ruby/setup-ruby@c04864c8440636611d91260c6d4f607989d5d39e  # v1.351.0
         with:
           ruby-version: '4.0'
       - name: Publish to GitHub Packages
